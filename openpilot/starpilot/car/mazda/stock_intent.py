@@ -6,10 +6,11 @@ from openpilot.starpilot.aol.intent import AolCardIntent, AOL_TOGGLE, ButtonType
 
 
 # Torque Interceptor profile: the panda withdraws lateral at a standstill (vehicle_moving) and reports it in a native
-# status read up to ~100 ms later. A denial observed while the car was stopped, or within this time after the stop
-# ended, is that stop, not a rejection of the driver's latch (drive 00000002: 128.2 / 446.7 / 567.4 / 671.2 s, the
-# latch was lost on the first moving carState). Intent only: the panda still decides every command.
-STOP_NATIVE_GRACE_NS = 100_000_000
+# status read up to ~100 ms later (plus scheduling jitter). A denial observed while the car was stopped, or within this
+# time after the stop ended, is that stop, not a rejection of the driver's latch (drive 00000002: 128.2 / 330.0 / 446.7 /
+# 567.4 / 579.4 / 671.2 s, the latch was lost on the first moving carState). Intent only: the panda still decides every
+# command.
+STOP_NATIVE_GRACE_NS = 150_000_000
 
 
 class MazdaStockCardIntent(AolCardIntent):
@@ -47,6 +48,7 @@ class MazdaStockCardIntent(AolCardIntent):
     return super().observe_full_engagement(CS, **kwargs)
 
   def observe_startup_readiness(self, sm, CS, *, native, panda_ready, now_ns, producer):
+    from openpilot.cereal import log
     from openpilot.starpilot.aol.intent import disarming_fault
     from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS
     from openpilot.starpilot.aol.transport_pause import _healthy_transport_native, availability_only
@@ -64,7 +66,25 @@ class MazdaStockCardIntent(AolCardIntent):
       events = sm['onroadEvents']
       faults = [event for event in events if disarming_fault([event], CS)]
       if events_current and faults and not availability_only(faults):
-        self.startup_main_pending = False
+        # TI profile: on Gen1 Mazda the shifter CAN signal passes briefly through GearShifter.unknown
+        # between P / R / N / D while wrongGear is active (drive 00000002: 205.4 / 221.4 / 221.5 s).
+        # Defer startup admission through that mechanical shift transit instead of cancelling startup MAIN.
+        shifter_transit = bool(
+          self.ti and CS.gearShifter == structs.CarState.GearShifter.unknown and
+          all(not e.immediateDisable and e.name == log.OnroadEvent.EventName.wrongGear for e in faults)
+        )
+        if not shifter_transit:
+          self.startup_main_pending = False
+        self.startup_binding = None
+        self.startup_main_source_ns = 0
+        return
+      if self.ti and (CS.gearShifter != structs.CarState.GearShifter.drive or CS.brakePressed or
+                      not events_current or any(e.immediateDisable or e.softDisable for e in events)):
+        # TI profile: wait through Park/Reverse, unbuckled seatbelt, boot commIssue/lag, and brake-hold
+        # in Drive so startup MAIN arms cleanly as soon as the driver shifts to Drive and releases brake
+        # (matching the panda's mazda_aol_startup_pending gate in mazda_stock_aol.h).
+        self.startup_binding = None
+        self.startup_main_source_ns = 0
         return
       axis = sm['aolAxisState']
       native = (_healthy_transport_native(sm, self.cp, CS, str(axis.sessionId), now_ns, native)
