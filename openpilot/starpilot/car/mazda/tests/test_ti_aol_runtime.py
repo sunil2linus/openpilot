@@ -478,3 +478,39 @@ def test_ti_startup_main_cancels_on_immediate_disable_fault():
   intent.observe_startup_readiness(sm, state.as_reader(), native=nat, panda_ready=True, now_ns=now, producer=PRODUCER)
   intent.update(state.as_reader(), fault_active=False, now_ns=now)
   assert not intent.startup_main_pending and not intent.allowed_latch
+
+
+def test_ti_startup_main_waits_for_fresh_native_wire():
+  # drive 00000009 (10.893 s): rolling out during boot after pandad skipped one 10 Hz wire tick left a 141 ms-old
+  # aolSafetyWire with only 59 ms before expiry. TI startup waits for the next fresh (<= 100 ms) wire instead of
+  # consuming startup_main_pending right before expiry.
+  from openpilot.cereal import log
+  from openpilot.starpilot.tests.test_ford_reverse_intent import NOW, PRODUCER, sample
+
+  cp = ti_cp()
+  policy = policy_for(cp)
+  intent = create_intent(cp, AolSettings(True, 0., 0, 0, (0, 0, 0), (0, 0, 0)), policy)
+  marked(cp)
+  E = log.OnroadEvent.EventName
+
+  def step(now, wire_obs, seq):
+    sm, nat = sample(cp, now, wire_obs, seq, active=False, requested=False, allowed=False, event_stamp=now)
+    _set_events(sm, now, [(E.pcmDisable, False, False, True)])
+    state = structs.CarState(canValid=True, gearShifter=GearShifter.drive, brakePressed=False, standstill=False, vEgo=1.6)
+    state.cruiseState.available = True
+    state = state.as_reader()
+    intent.observe_startup_readiness(sm, state, native=nat, panda_ready=True, now_ns=now, producer=PRODUCER)
+    intent.update(state, fault_active=False, now_ns=now)
+
+  # Aging wire (133 ms and 141 ms old): does not consume startup_main_pending
+  stale_obs = NOW - 133_000_000
+  step(NOW, stale_obs, 1)
+  step(NOW + 8_000_000, stale_obs, 2)
+  assert intent.startup_main_pending and not intent.allowed_latch
+
+  # Fresh wire arrives 60 ms later: arms cleanly on the second fresh sample
+  fresh_obs = NOW + 60_000_000
+  step(fresh_obs + 5_000_000, fresh_obs, 3)
+  assert intent.startup_main_pending and not intent.allowed_latch
+  step(fresh_obs + 15_000_000, fresh_obs, 4)
+  assert not intent.startup_main_pending and intent.allowed_latch

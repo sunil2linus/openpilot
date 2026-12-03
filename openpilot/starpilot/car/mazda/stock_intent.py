@@ -11,6 +11,10 @@ from openpilot.starpilot.aol.intent import AolCardIntent, AOL_TOGGLE, ButtonType
 # 567.4 / 579.4 / 671.2 s, the latch was lost on the first moving carState). Intent only: the panda still decides every
 # command.
 STOP_NATIVE_GRACE_NS = 150_000_000
+# Require a fresh (<= 100 ms, one 10 Hz pandad tick) aolSafetyWire before consuming TI startup_main_pending.
+# If pandad skipped one tick during boot jitter while rolling out (drive 00000009: 10.893 s, 141 ms old wire expiring
+# at 10.952 s), deferring 60 ms for the next fresh wire prevents an immediate native-expiry reset from killing startup MAIN.
+STARTUP_NATIVE_FRESH_NS = 100_000_000
 
 
 class MazdaStockCardIntent(AolCardIntent):
@@ -90,6 +94,7 @@ class MazdaStockCardIntent(AolCardIntent):
       native = (_healthy_transport_native(sm, self.cp, CS, str(axis.sessionId), now_ns, native)
                 if native is not None else None)
       self.startup_native_ready = bool(events_current and panda_ready and native is not None and native.pandaInventory and
+        (not self.ti or 0 <= now_ns - native.observedMonoTime <= STARTUP_NATIVE_FRESH_NS) and
         not native.requestedLateral and not native.lateralAllowed and not native.requestedLongitudinal and not native.longitudinalAllowed and
         all(not slot.controlsAllowed for slot in native.pandaInventory) and
         sm.seen['aolAxisState'] and sm.valid['aolAxisState'] and sm.alive['aolAxisState'] and
