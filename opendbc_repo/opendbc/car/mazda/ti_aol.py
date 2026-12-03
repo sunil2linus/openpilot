@@ -5,9 +5,9 @@ the TI bit in its safety param, so it was excluded on purpose (mazda.h turns all
 This profile is the same panda policy (opendbc/safety/modes/mazda_stock_aol.h) with three TI rules, selected by the
 panda safety param bit MazdaSafetyFlags.TI_AOL (mazda.h MAZDA_PARAM_TI_AOL):
 
-* the EPS's LKAS_BLOCK is not a source (below ~45 km/h the EPS blocks the stock path, the TI steers);
-* a camera fault (CAM_LKAS ERR_BIT_1 from the camera) blocks and clears only the AOL token (steering with the cruise
-  off); with the cruise engaged it changes nothing, as without AOL;
+* neither the EPS's LKAS_BLOCK nor the factory camera's ERR_BIT_1 blocks or clears TI AOL (below ~45 km/h the EPS
+  blocks stock LKAS and the Gen1 camera routinely raises ERR_BIT_1 on TI cars while the TI keeps steering, as in
+  carstate.py and mazda-frogpilot-dev; both messages must still arrive fresh);
 * openpilot always sends CAM_LKAS / CAM_LKAS2 and the HUD (the TI TX table), nothing from the camera is forwarded.
 
 The bit is added at car start by card (AolVehiclePolicy.safety_param_addition, with alternative experience 32) only when

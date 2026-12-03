@@ -111,11 +111,11 @@ class TestMazdaTiAolGrant(MazdaTiAolBase):
         self.safety.aol_set_host_request(3)
         self.assertEqual(self.safety.aol_get_permission_mask(), 1)
 
-  def test_lkas_block_is_not_a_condition(self):
+  def test_lkas_block_and_camera_err_are_not_conditions(self):
     self.configure()
-    self.arm(lkas_block=True)
+    self.arm(lkas_block=True, cam_err=True)
     for _ in range(50):
-      self.feed(lkas_block=True)
+      self.feed(lkas_block=True, cam_err=True)
     self.assertEqual(self.permission(), 1)
     self.assertEqual(self.steer(10), (True, True))
 
@@ -123,7 +123,6 @@ class TestMazdaTiAolGrant(MazdaTiAolBase):
     cases = {
       'main off': {'main': False}, 'reverse': {'gear': 2}, 'park': {'gear': 1}, 'neutral': {'gear': 3},
       'gear unknown': {'gear': 0}, 'standstill': {'speed': 0}, 'no host request': {'request': 0},
-      'camera fault': {'cam_err': True},
     }
     for name, fault in cases.items():
       with self.subTest(case=name):
@@ -310,7 +309,7 @@ def button(which):
 
 class TestMazdaTiAolBehaviour(MazdaTiAolBase):
   def test_permission_lost_mid_steer_blocks_the_next_non_zero_frame(self):
-    for fault in ({'main': False}, {'gear': 2}, {'speed': 0}, {'request': 0}, {'cam_err': True}):
+    for fault in ({'main': False}, {'gear': 2}, {'speed': 0}, {'request': 0}):
       with self.subTest(fault=fault):
         self.configure()
         self.arm()
@@ -448,20 +447,17 @@ class TestMazdaTiAolBehaviour(MazdaTiAolBase):
     self.feed(brake=True)
     self.assertEqual(self.permission(), 0)
 
-  def test_camera_fault_with_the_cruise_off_needs_a_fresh_action(self):
+  def test_camera_err_bit_does_not_clear_ti_aol_token(self):
+    # Drive 00000003 (280.6 s) & 00000004: Gen1 Mazda camera routinely raises ERR_BIT_1 on TI cars;
+    # the TI steers independently of the camera (as in carstate.py and mazda-frogpilot-dev).
     self.configure()
     self.arm()
-    self.feed(cam_err=True)
-    self.assertEqual(self.permission(), 0)
-    for _ in range(20):
-      self.feed()
-    self.assertEqual(self.permission(), 0)    # cleared: not back by itself
-    self.feed(main=False)
-    self.feed()
-    self.assertEqual(self.permission(), 1)
+    for _ in range(50):
+      self.feed(cam_err=True)
+      self.assertEqual(self.permission(), 1)
+    self.assertEqual(self.steer(10), (True, True))
 
-  def test_camera_fault_with_the_cruise_engaged_keeps_steering(self):
-    # as without AOL: the TI keeps steering through a camera fault while engaged
+  def test_camera_err_bit_with_cruise_engaged_keeps_token_after_cancel(self):
     self.configure()
     for _ in range(20):
       self.feed(request=0)
@@ -470,9 +466,9 @@ class TestMazdaTiAolBehaviour(MazdaTiAolBase):
       self.feed(active=True, cam_err=True)
       self.assertEqual(self.permission(), 1)
     self.assertEqual(self.steer(10), (True, True))
-    self.feed(active=False, cam_err=True)      # the cruise goes off during the fault: no token
-    self.assertEqual(self.permission(), 0)
-    self.assertEqual(self.steer(20), (False, False))
+    self.feed(active=False, cam_err=True)      # cruise cancels during ERR_BIT_1: TI AOL keeps steering
+    self.assertEqual(self.permission(), 1)
+    self.assertEqual(self.steer(20), (True, True))
 
   def test_main_off_clears_and_main_on_restores(self):
     self.configure()

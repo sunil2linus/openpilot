@@ -2,10 +2,11 @@
 
 static bool mazda_aol_enabled = false;
 // Gen1 + MoreTorque Torque Interceptor AOL profile (mazda.h MAZDA_PARAM_TI_AOL, set by mazda_init). The same rules as
-// the stock profile, except: the EPS's LKAS_BLOCK (0x241 bit 50) is not a source (below ~45 km/h the EPS blocks the
-// stock LKAS path and only the TI steers; the EPS message must still be fresh), a camera fault (0x243 bus 2 ERR_BIT_1)
-// blocks only the AOL token (cruise off) and still clears it, never steering with the cruise engaged (as without AOL),
-// and openpilot always owns CAM_LKAS / CAM_LKAS2 (no camera forwarding: the TI TX table keeps check_relay on).
+// the stock profile, except: neither the EPS's LKAS_BLOCK (0x241 bit 50) nor the factory camera's ERR_BIT_1 (0x243
+// bus 2 bit 16) blocks or clears TI AOL (below ~45 km/h the EPS blocks stock LKAS and the Gen1 camera routinely raises
+// ERR_BIT_1 on TI cars while the TI keeps steering, as in carstate.py and mazda-frogpilot-dev; both messages must still
+// be fresh in mazda_aol_current()), and openpilot always owns CAM_LKAS / CAM_LKAS2 (no camera forwarding: the TI TX
+// table keeps check_relay on).
 static bool mazda_aol_ti = false;
 static bool mazda_aol_startup_pending = true;
 static bool mazda_aol_token = false;
@@ -61,9 +62,9 @@ static bool mazda_aol_current(void) {
 }
 
 // 1 = gear D (0x228), 2 = EPS LKAS_BLOCK (0x241 bit 50), 4 = camera ERR_BIT_1 (0x243 bus 2). Stock: only "gear D".
-// TI: gear D, LKAS_BLOCK ignored (camera faults are handled separately, see mazda_aol_permission).
+// TI: gear D only (both LKAS_BLOCK and camera ERR_BIT_1 are ignored; freshness is still checked in mazda_aol_current).
 static bool mazda_aol_sources_ok(void) {
-  const uint8_t considered = mazda_aol_ti ? 5U : 7U;
+  const uint8_t considered = mazda_aol_ti ? 1U : 7U;
   return (mazda_aol_sources & considered) == 1U;
 }
 
@@ -110,10 +111,10 @@ static uint8_t mazda_aol_permission(void) {
   const uint8_t request = mazda_aol_request_mask();
   uint8_t permission = 0U;
   if (mazda_aol_ti) {
-    // A camera fault leaves the engaged (controls_allowed) path as it is without AOL; it removes the AOL token path.
+    // TI profile: gear D, acc_main_on, vehicle_moving, message freshness, and token or controls_allowed.
+    // Both EPS LKAS_BLOCK and camera ERR_BIT_1 are ignored (the TI steers, matching carstate.py and mazda-frogpilot-dev).
     const bool drive = (mazda_aol_sources & 1U) != 0U;
-    const bool camera_ok = (mazda_aol_sources & 4U) == 0U;
-    if (acc_main_on && vehicle_moving && drive && (controls_allowed || (mazda_aol_token && camera_ok))) {
+    if (acc_main_on && vehicle_moving && drive && (controls_allowed || mazda_aol_token)) {
       permission = request & 1U;
     }
     if (acc_main_on && vehicle_moving && drive && controls_allowed) {
@@ -146,7 +147,7 @@ static void mazda_aol_optional_rx(const CANPacket_t *msg) {
       mazda_aol_seen |= 8U;
       mazda_aol_cam_ts = now;
       mazda_aol_sources = (mazda_aol_sources & 3U) | (GET_BIT(msg, 16U) ? 4U : 0U);
-      if ((mazda_aol_sources & 4U) != 0U) {
+      if (!mazda_aol_ti && ((mazda_aol_sources & 4U) != 0U)) {
         mazda_aol_clear();
         mazda_aol_startup_pending = false;
       }
@@ -157,11 +158,12 @@ static void mazda_aol_optional_rx(const CANPacket_t *msg) {
 
 static void mazda_aol_rx(const CANPacket_t *msg) {
   if (mazda_aol_enabled) {
+    const bool cam_fault = !mazda_aol_ti && ((mazda_aol_sources & 4U) != 0U);
     if (msg_matches(msg, 0x21CU, 0U, 8U)) {
       mazda_aol_seen |= 1U;
       mazda_aol_main_ts = microsecond_timer_get();
       acc_main_on = GET_BIT(msg, 17U);
-      if ((mazda_aol_session && !heartbeat_engaged) || !aol_rx_healthy() || !mazda_aol_current() || safety_rx_checks_invalid || ((mazda_aol_sources & 4U) != 0U)) {
+      if ((mazda_aol_session && !heartbeat_engaged) || !aol_rx_healthy() || !mazda_aol_current() || safety_rx_checks_invalid || cam_fault) {
         mazda_aol_clear();
       } else if (!acc_main_on) {
         mazda_aol_clear();
@@ -190,7 +192,7 @@ static void mazda_aol_rx(const CANPacket_t *msg) {
       // Mapped Cancel can request LAT only after the same fresh physical edge
       // and current host acknowledgment used by the other cruise buttons.
       const bool press = (msg->data[0] & 0x35U) != 0U;
-      if ((mazda_aol_session && !heartbeat_engaged) || !aol_rx_healthy() || !mazda_aol_current() || safety_rx_checks_invalid || ((mazda_aol_sources & 4U) != 0U)) {
+      if ((mazda_aol_session && !heartbeat_engaged) || !aol_rx_healthy() || !mazda_aol_current() || safety_rx_checks_invalid || cam_fault) {
         mazda_aol_clear();
       } else if (!press) {
         mazda_aol_buttons_neutral = true;
