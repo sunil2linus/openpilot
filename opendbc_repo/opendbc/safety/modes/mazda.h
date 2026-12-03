@@ -30,6 +30,7 @@
 static bool mazda_torque_interceptor = false;
 static bool mazda_auto_resume = false;
 static bool mazda_ti_steer_700 = false;
+static int mazda_ti_eps_torque_last = 0;
 
 // Gas auto-resume (stock MRCC, openpilot/starpilot/car/mazda/speed/auto_resume.py; port of the owner's previous fork).
 // While controls are not allowed only CANCEL may be sent, except in this narrow window: after the driver's brake turned
@@ -179,28 +180,57 @@ static bool mazda_tx_hook(const CANPacket_t *msg) {
   const TorqueSteeringLimits limits = mazda_torque_interceptor ? ti_limits : MAZDA_STEERING_LIMITS;
 
   bool tx = true;
-  // Check if msg is sent on the main BUS
-  // steer cmd checks
-  if (msg_matches(msg, MAZDA_LKAS, MAZDA_MAIN)) {
-    int desired_torque = (((msg->data[0] & 0x0FU) << 8) | msg->data[1]) - 2048U;
+  if (!mazda_torque_interceptor) {
+    // Stock Mazda: CAM_LKAS on the main bus is the sole steering command.
+    if (msg_matches(msg, MAZDA_LKAS, MAZDA_MAIN)) {
+      int desired_torque = (((msg->data[0] & 0x0FU) << 8) | msg->data[1]) - 2048U;
 
-    if (steer_torque_cmd_checks(desired_torque, -1, limits)) {
-      tx = false;
+      if (steer_torque_cmd_checks(desired_torque, -1, limits)) {
+        tx = false;
+      }
     }
-  }
+  } else {
+    // Gen1 + Torque Interceptor: CAM_LKAS2 (0x249, bus 1) is the primary actuator (active down to 0 mph) and runs
+    // the full torque, rate, RT-delta and driver-torque checks. CAM_LKAS (0x243, bus 0) goes out right after it as
+    // a parallel EPS command: 0 below stock EPS LKAS speed (so crossing ~10 kph with AOL active does not latch the
+    // EPS 0x241 fault / camera ERR_BIT_1/2), or smoothly ramped between 0 and the accepted CAM_LKAS2 value
+    // (desired_torque_last) above stock EPS LKAS speed. Checking CAM_LKAS never steps desired_torque_last, so the
+    // two messages cannot double the rate limit.
+    if (msg_matches(msg, MAZDA_TI_LKAS, MAZDA_AUX)) {
+      int desired_torque = (((msg->data[0] & 0x0FU) << 8) | msg->data[1]) - 2048U;
 
-  // TI command (CAM_LKAS2): same 12-bit, offset 2048 encoding as CAM_LKAS. carcontroller sends the same value right
-  // after CAM_LKAS in every frame, so the TI command must repeat the last CAM_LKAS value the checks above accepted
-  // (desired_torque_last; 0 after a violation or without controls), and it is bounded by max_torque on its own. It is
-  // not checked as a second torque command: that moved the one shared rate limiter twice per frame, so the two
-  // messages taking turns could step twice max_rate_up per frame (Stage 3 review). It is only on the TX list with a TI.
-  if (msg_matches(msg, MAZDA_TI_LKAS, MAZDA_AUX)) {
-    int desired_torque = (((msg->data[0] & 0x0FU) << 8) | msg->data[1]) - 2048U;
-    const bool torque_allowed = lateral_controls_allowed() || (desired_torque == 0);
-    const bool over_max = safety_max_limit_check(desired_torque, limits.max_torque, -limits.max_torque);
+      if (!lateral_controls_allowed()) {
+        mazda_ti_eps_torque_last = 0;
+      }
+      if (steer_torque_cmd_checks(desired_torque, -1, limits)) {
+        tx = false;
+        mazda_ti_eps_torque_last = 0;
+      }
+    }
 
-    if ((desired_torque != desired_torque_last) || !torque_allowed || over_max) {
-      tx = false;
+    if (msg_matches(msg, MAZDA_LKAS, MAZDA_MAIN)) {
+      int desired_torque = (((msg->data[0] & 0x0FU) << 8) | msg->data[1]) - 2048U;
+
+      if (!lateral_controls_allowed()) {
+        if (desired_torque != 0) {
+          tx = false;
+        }
+        mazda_ti_eps_torque_last = 0;
+      } else {
+        const int ti_hi = SAFETY_MAX(desired_torque_last, 0);
+        const int ti_lo = SAFETY_MIN(desired_torque_last, 0);
+        const int eps_hi = SAFETY_MAX(mazda_ti_eps_torque_last, 0) + limits.max_rate_up;
+        const int eps_lo = SAFETY_MIN(mazda_ti_eps_torque_last, 0) - limits.max_rate_up;
+        const int max_allowed = SAFETY_MIN(SAFETY_MIN(ti_hi, eps_hi), limits.max_torque);
+        const int min_allowed = SAFETY_MAX(SAFETY_MAX(ti_lo, eps_lo), -limits.max_torque);
+
+        if (safety_max_limit_check(desired_torque, max_allowed, min_allowed)) {
+          tx = false;
+          mazda_ti_eps_torque_last = 0;
+        } else {
+          mazda_ti_eps_torque_last = desired_torque;
+        }
+      }
     }
   }
 
@@ -262,6 +292,7 @@ static safety_config mazda_init(uint16_t param) {
   mazda_torque_interceptor = GET_FLAG(param, MAZDA_PARAM_TORQUE_INTERCEPTOR);
   mazda_auto_resume = GET_FLAG(param, MAZDA_PARAM_AUTO_RESUME);
   mazda_ti_steer_700 = mazda_torque_interceptor && GET_FLAG(param, MAZDA_PARAM_TI_STEER_700);
+  mazda_ti_eps_torque_last = 0;
   mazda_ar_window = false;
   mazda_ar_main_on = false;
   mazda_ar_cruise_prev = false;

@@ -55,9 +55,10 @@ class MazdaTiAolBase(unittest.TestCase):
   def ti(self, torque):
     return self.packet('CAM_LKAS2', {'LKAS_REQUEST': torque, 'CHKSUM': torque, 'KEY': 3294744160}, 1)
 
-  def steer(self, torque):
-    """One carcontroller frame: CAM_LKAS then the same value on CAM_LKAS2. Both verdicts."""
-    return bool(self.safety.safety_tx_hook(self.lkas(torque))), bool(self.safety.safety_tx_hook(self.ti(torque)))
+  def steer(self, torque, eps_torque=None):
+    """One carcontroller frame: CAM_LKAS2 (primary TI) then CAM_LKAS (parallel EPS). Both verdicts."""
+    eps = torque if eps_torque is None else eps_torque
+    return bool(self.safety.safety_tx_hook(self.ti(torque))), bool(self.safety.safety_tx_hook(self.lkas(eps)))
 
   def feed(self, *, main=True, active=False, gear=4, speed=8000, brake=False, gas=0, lkas_block=False, cam_err=False,
            buttons=0, driver=0, omit=(), request=1, step=10_000):
@@ -511,8 +512,8 @@ class TestMazdaTiAolSameLimits(MazdaTiAolBase):
       driver = rng.choice((0, 0, 0, 5, 20, -20, 60, -60))
       self.feed(active=not aol, driver=driver, request=1 if aol else None)
       torque = max(-800, min(800, torque + rng.choice((-30, -25, -10, -5, 0, 5, 10, 11, 26, 300))))
-      ti_value = torque if rng.random() < 0.9 else torque + rng.choice((-1, 1, 10))
-      verdicts.append((bool(self.safety.safety_tx_hook(self.lkas(torque))), bool(self.safety.safety_tx_hook(self.ti(ti_value)))))
+      eps_value = 0 if rng.random() < 0.3 else (torque if rng.random() < 0.85 else torque + rng.choice((-1, 1, 10)))
+      verdicts.append((bool(self.safety.safety_tx_hook(self.ti(torque))), bool(self.safety.safety_tx_hook(self.lkas(eps_value)))))
       if buttons:
         for which in (Buttons.CANCEL, Buttons.RESUME, Buttons.SET_PLUS, Buttons.SET_MINUS):
           verdicts.append(bool(self.safety.safety_tx_hook(button(which))))
@@ -533,17 +534,19 @@ class TestMazdaTiAolSameLimits(MazdaTiAolBase):
         for t in (top, -top):
           self.safety.set_desired_torque_last(t)
           self.safety.set_rt_torque_last(t)
-          self.assertTrue(self.safety.safety_tx_hook(self.lkas(t)))
           self.assertTrue(self.safety.safety_tx_hook(self.ti(t)))
+          self.assertTrue(self.safety.safety_tx_hook(self.lkas(0)))
           self.safety.set_desired_torque_last(t)
           self.safety.set_rt_torque_last(t)
-          self.assertFalse(self.safety.safety_tx_hook(self.lkas(t + (1 if t > 0 else -1))))
+          self.assertFalse(self.safety.safety_tx_hook(self.ti(t + (1 if t > 0 else -1))))
         self.safety.set_desired_torque_last(0)
         self.safety.set_rt_torque_last(0)
-        self.assertFalse(self.safety.safety_tx_hook(self.lkas(11)))   # rate up 10
-        self.assertTrue(self.safety.safety_tx_hook(self.lkas(10)))
-        self.assertFalse(self.safety.safety_tx_hook(self.ti(9)))      # CAM_LKAS2 repeats the last CAM_LKAS value
+        self.assertFalse(self.safety.safety_tx_hook(self.ti(11)))     # rate up 10 on primary CAM_LKAS2
         self.assertTrue(self.safety.safety_tx_hook(self.ti(10)))
+        self.assertTrue(self.safety.safety_tx_hook(self.lkas(0)))     # low-speed EPS zero allowed
+        self.assertFalse(self.safety.safety_tx_hook(self.lkas(11)))   # CAM_LKAS cannot exceed CAM_LKAS2
+        self.assertFalse(self.safety.safety_tx_hook(self.lkas(-1)))   # CAM_LKAS cannot oppose sign
+        self.assertTrue(self.safety.safety_tx_hook(self.lkas(10)))    # CAM_LKAS matching CAM_LKAS2 allowed
 
   def test_buttons_unchanged(self):
     # with the cruise engaged (controls allowed) and with the cruise off: the same button verdicts with and without AOL

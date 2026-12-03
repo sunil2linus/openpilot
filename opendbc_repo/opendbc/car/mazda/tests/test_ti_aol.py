@@ -153,8 +153,9 @@ def _safety(param):
 
 
 def test_carcontroller_frames_with_the_cruise_off_pass_the_panda():
-  """latActive with the cruise off (CC.enabled False): CAM_LKAS and CAM_LKAS2 carry the same torque, the HUD is sent, no
-  button is pressed; every frame passes the TI AOL panda safety; with latActive False only zero torque goes out."""
+  """latActive with the cruise off (CC.enabled False): below stock EPS LKAS speed CAM_LKAS2 steers while CAM_LKAS
+  stays 0; above 52 kph with LKAS_BLOCK=0 CAM_LKAS smoothly ramps up to match CAM_LKAS2; every frame passes the TI AOL
+  panda safety; with latActive False only zero torque goes out."""
   packer = CANPacker("mazda_2017")
   cp = mark(ti_params())
   ci = CarInterface(cp)
@@ -162,18 +163,28 @@ def test_carcontroller_frames_with_the_cruise_off_pass_the_panda():
   safety, feed, lib = _safety(int(cp.safetyConfigs[0].safetyParam))
   huds = 0
   last = 0
-  for frame in range(120):
-    CC = control(latActive=frame < 100, torque=0.5)
+  for frame in range(180):
+    if frame == 50:
+      run(ci, packer, cruise=0, speed=60.0, lkas_block=0, ti=ti_feedback(packer))
+    elif frame == 120:
+      run(ci, packer, cruise=0, speed=40.0, lkas_block=1, ti=ti_feedback(packer))
+    CC = control(latActive=frame < 160, torque=0.5)
     CC.enabled = False
     actuators, can_sends = ci.apply(CC.as_reader(), (frame + 10) * 10_000_000)
     lkas, ti = sent(can_sends, 0x243, 0), sent(can_sends, 0x249, 1)
-    assert len(lkas) == 1 and len(ti) == 1 and lkas_torque(lkas[0]) == lkas_torque(ti[0]) == actuators.torqueOutputCan
+    assert len(lkas) == 1 and len(ti) == 1 and lkas_torque(ti[0]) == actuators.torqueOutputCan
+    if frame < 50:
+      assert lkas_torque(lkas[0]) == 0
+    elif 90 <= frame < 120:
+      assert lkas_torque(lkas[0]) == actuators.torqueOutputCan == 300
+    elif 140 <= frame < 160:
+      assert lkas_torque(lkas[0]) == 0 and actuators.torqueOutputCan == 300
     assert not sent(can_sends, 0x09D, 0)
     huds += len(sent(can_sends, 0x440, 0))
     feed()
     for addr, dat, bus in can_sends:
       assert safety.safety_tx_hook(lib.make_CANPacket(addr, bus, dat)), (frame, hex(addr))
     last = actuators.torqueOutputCan
-    if frame < 100:
+    if frame < 160:
       assert actuators.torqueOutputCan == min(300, 10 * (frame + 1))
   assert last == 0 and huds >= 2

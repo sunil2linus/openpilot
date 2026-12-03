@@ -85,8 +85,9 @@ class TestMazdaSafety(common.CarSafetyTest, common.DriverTorqueSteeringSafetyTes
 
 
 class TestMazdaTorqueInterceptorSafety(TestMazdaSafety):
-  """Gen1 + MoreTorque Torque Interceptor (TI). The TI command CAM_LKAS2 (0x249) is sent on bus 1, driver torque
-  comes from TI_FEEDBACK (0x24A) on bus 1, and both steering messages are limited to 600 (carcontroller STEER_MAX)."""
+  """Gen1 + MoreTorque Torque Interceptor (TI). The TI command CAM_LKAS2 (0x249) on bus 1 is the primary steering
+  command (runs full torque/rate/RT/driver-torque checks), driver torque comes from TI_FEEDBACK (0x24A) on bus 1,
+  and CAM_LKAS (0x243) on bus 0 is bounded between 0 and the accepted CAM_LKAS2 torque with its own rate-up limit."""
   SAFETY_PARAM = int(MazdaSafetyFlags.TORQUE_INTERCEPTOR)
   TX_MSGS = [[0x243, 0], [0x249, 1], [0x09d, 0], [0x440, 0]]
   MAX_TORQUE_LOOKUP = [0], [600]
@@ -103,8 +104,14 @@ class TestMazdaTorqueInterceptorSafety(TestMazdaSafety):
     values = {"LKAS_REQUEST": torque, "CHKSUM": torque, "KEY": 3294744160}
     return self.packer.make_can_msg_safety("CAM_LKAS2", 1, values)
 
+  def _lkas_msg(self, torque):
+    return self.packer.make_can_msg_safety("CAM_LKAS", 0, {"LKAS_REQUEST": torque})
+
+  def _torque_cmd_msg(self, torque, steer_req=1):
+    return self._ti_cmd_msg(torque)
+
   def test_ti_cmd_same_as_lkas(self):
-    # carcontroller sends the same value on CAM_LKAS and CAM_LKAS2 every frame, at 100 Hz: both must pass
+    # Above stock EPS LKAS speed, carcontroller sends CAM_LKAS2 then the same value on CAM_LKAS every frame at 100 Hz
     self.safety.set_controls_allowed(True)
     self.safety.set_timer(0)
     self._set_prev_torque(0)
@@ -112,13 +119,61 @@ class TestMazdaTorqueInterceptorSafety(TestMazdaSafety):
     for frame in range(1, 81):
       self.safety.set_timer(frame * 10000)
       torque = min(torque + self.MAX_RATE_UP, self.MAX_TORQUE_LOOKUP[1][0])
-      self.assertTrue(self._tx(self._torque_cmd_msg(torque)), f"CAM_LKAS {torque=}")
       self.assertTrue(self._tx(self._ti_cmd_msg(torque)), f"CAM_LKAS2 {torque=}")
+      self.assertTrue(self._tx(self._lkas_msg(torque)), f"CAM_LKAS {torque=}")
+
+  def test_ti_low_speed_lkas_zero_allowed(self):
+    # Below stock EPS LKAS speed, CAM_LKAS2 ramps to full TI torque while CAM_LKAS stays 0 (prevents EPS 0x241 fault)
+    top = self.MAX_TORQUE_LOOKUP[1][0]
+    self.safety.set_controls_allowed(True)
+    for sign in (1, -1):
+      self.safety.set_timer(0)
+      self._set_prev_torque(0)
+      self.assertTrue(self._tx(self._ti_cmd_msg(0)))
+      self.assertTrue(self._tx(self._lkas_msg(0)))
+      torque = 0
+      for frame in range(1, 81):
+        self.safety.set_timer(frame * 10000)
+        torque = sign * min(abs(torque) + self.MAX_RATE_UP, top)
+        self.assertTrue(self._tx(self._ti_cmd_msg(torque)), f"CAM_LKAS2 {torque=}")
+        self.assertTrue(self._tx(self._lkas_msg(0)), f"CAM_LKAS 0 at {torque=}")
+
+  def test_ti_eps_smooth_ramp_in_and_out(self):
+    # Above stock EPS LKAS speed, CAM_LKAS can smoothly ramp from 0 up to CAM_LKAS2 (max MAX_RATE_UP per frame)
+    # and back down to 0, but cannot jump faster than MAX_RATE_UP, exceed CAM_LKAS2, or oppose its sign
+    self.safety.set_controls_allowed(True)
+    self.safety.set_timer(0)
+    self._set_prev_torque(0)
+    ti_torque = 0
+    for frame in range(1, 31):
+      self.safety.set_timer(frame * 10000)
+      ti_torque += self.MAX_RATE_UP
+      self.assertTrue(self._tx(self._ti_cmd_msg(ti_torque)))
+      self.assertTrue(self._tx(self._lkas_msg(0)))
+    self.assertEqual(ti_torque, 300)
+    # Jumping faster than MAX_RATE_UP or opposing sign is blocked
+    self.assertFalse(self._tx(self._lkas_msg(self.MAX_RATE_UP + 1)))
+    self.assertFalse(self._tx(self._lkas_msg(-1)))
+    # Smooth ramp up to 300 passes
+    eps = 0
+    for step in range(1, 31):
+      self.safety.set_timer((30 + step) * 10000)
+      self.assertTrue(self._tx(self._ti_cmd_msg(ti_torque)))
+      eps += self.MAX_RATE_UP
+      self.assertTrue(self._tx(self._lkas_msg(eps)))
+    # Exceeding TI torque is blocked
+    self.assertFalse(self._tx(self._lkas_msg(ti_torque + 1)))
+    # Ramp back down to 0 passes
+    for eps in range(275, -1, -25):
+      self.assertTrue(self._tx(self._ti_cmd_msg(ti_torque)))
+      self.assertTrue(self._tx(self._lkas_msg(eps)))
 
   def test_ti_cmd_blocked_when_not_allowed(self):
     self.safety.set_controls_allowed(False)
     self.assertTrue(self._tx(self._ti_cmd_msg(0)))
+    self.assertTrue(self._tx(self._lkas_msg(0)))
     self.assertFalse(self._tx(self._ti_cmd_msg(self.MAX_RATE_UP)))
+    self.assertFalse(self._tx(self._lkas_msg(self.MAX_RATE_UP)))
 
   def test_ti_cmd_max_torque(self):
     top = self.MAX_TORQUE_LOOKUP[1][0]       # 600 (700 with the steering limit test's flag)
@@ -130,9 +185,9 @@ class TestMazdaTorqueInterceptorSafety(TestMazdaSafety):
       self.assertFalse(self._tx(self._ti_cmd_msg(limit + (1 if limit > 0 else -1))))
     # the stock 800 limit does not apply with a TI, on either message
     self._set_prev_torque(top + 100)
-    self.assertFalse(self._tx(self._torque_cmd_msg(top + 100)))
-    self._set_prev_torque(top + 100)
     self.assertFalse(self._tx(self._ti_cmd_msg(top + 100)))
+    self._set_prev_torque(top + 100)
+    self.assertFalse(self._tx(self._lkas_msg(top + 100)))
 
   def test_steer_700_only_with_the_test_flag(self):
     # (Stage 3, B) 601..700 pass only with TI_STEER_700 (and the TI); 701 never; the 600 path is unchanged
@@ -140,26 +195,24 @@ class TestMazdaTorqueInterceptorSafety(TestMazdaSafety):
     self.safety.set_controls_allowed(True)
     for t in (601, 650, 700, -700):
       self._set_prev_torque(t)
-      self.assertEqual(allowed, self._tx(self._torque_cmd_msg(t)), ("CAM_LKAS", t))
       self.assertEqual(allowed, self._tx(self._ti_cmd_msg(t)), ("CAM_LKAS2", t))
     for t in (600, -600):
       self._set_prev_torque(t)
-      self.assertTrue(self._tx(self._torque_cmd_msg(t)))
       self.assertTrue(self._tx(self._ti_cmd_msg(t)))
     self._set_prev_torque(701)
-    self.assertFalse(self._tx(self._torque_cmd_msg(701)))
-    self._set_prev_torque(701)
     self.assertFalse(self._tx(self._ti_cmd_msg(701)))
+    self._set_prev_torque(701)
+    self.assertFalse(self._tx(self._lkas_msg(701)))
 
   def test_ti_cmd_rate_limit(self):
-    # (Stage 3, C) the rate limit is checked on CAM_LKAS, which carcontroller sends first in the same frame; the TI
-    # command then has to repeat that value (it no longer steps the shared limiter by itself)
+    # CAM_LKAS2 runs the rate limiter; CAM_LKAS follows within [0, CAM_LKAS2] and its own MAX_RATE_UP
     self.safety.set_controls_allowed(True)
     self._set_prev_torque(0)
     self.assertFalse(self._tx(self._ti_cmd_msg(self.MAX_RATE_UP + 1)))
     self._set_prev_torque(0)
-    self.assertTrue(self._tx(self._torque_cmd_msg(self.MAX_RATE_UP)))
     self.assertTrue(self._tx(self._ti_cmd_msg(self.MAX_RATE_UP)))
+    self.assertTrue(self._tx(self._lkas_msg(self.MAX_RATE_UP)))
+    self.assertTrue(self._tx(self._lkas_msg(0)))
 
   def test_ti_cmd_only_on_bus_1(self):
     self.safety.set_controls_allowed(True)
@@ -175,7 +228,7 @@ class TestMazdaTorqueInterceptorSafety(TestMazdaSafety):
       self._rx(self._torque_driver_msg(0))
       self._rx(self.packer.make_can_msg_safety("STEER_TORQUE", 0, {"STEER_TORQUE_SENSOR": -100}))
     self._set_prev_torque(600)
-    self.assertTrue(self._tx(self._torque_cmd_msg(600)))
+    self.assertTrue(self._tx(self._ti_cmd_msg(600)))
 
   def test_ti_driver_torque_limits(self):
     # a driver pushing against the command on the TI sensor limits the command
@@ -184,21 +237,16 @@ class TestMazdaTorqueInterceptorSafety(TestMazdaSafety):
     for _ in range(6):
       self._rx(self._torque_driver_msg(-100))
     self._set_prev_torque(top)
-    self.assertFalse(self._tx(self._torque_cmd_msg(top)))
-    # (Stage 3, C) the blocked CAM_LKAS reset the limiter: the TI command of the same frame is blocked too
     self.assertFalse(self._tx(self._ti_cmd_msg(top)))
+    # the blocked CAM_LKAS2 reset the limiter: non-zero CAM_LKAS in the same frame is blocked too
+    self.assertFalse(self._tx(self._lkas_msg(self.MAX_RATE_UP)))
+    self.assertTrue(self._tx(self._lkas_msg(0)))
 
-  # (Stage 3, C) these talk to the hook directly: the CmdSafety subclass pairs each TI command with a CAM_LKAS frame
   def _tx_raw(self, msg):
     return self.safety.safety_tx_hook(msg)
 
-  def _lkas_msg(self, torque):
-    return self.packer.make_can_msg_safety("CAM_LKAS", 0, {"LKAS_REQUEST": torque})
-
   def test_ti_cmd_cannot_double_the_rate_limit(self):
-    # (Stage 3, C) one shared rate limiter for two messages: in Stage 1 the TI command was checked as a second torque
-    # command and moved the limiter's state too, so CAM_LKAS and CAM_LKAS2 taking turns each stepped MAX_RATE_UP from
-    # the other one's value: twice the rate per frame. The TI command must now repeat the last checked CAM_LKAS value.
+    # CAM_LKAS never steps desired_torque_last: alternating CAM_LKAS2 and CAM_LKAS cannot step twice MAX_RATE_UP
     self.safety.set_controls_allowed(True)
     self.safety.set_timer(0)
     self._set_prev_torque(0)
@@ -206,69 +254,48 @@ class TestMazdaTorqueInterceptorSafety(TestMazdaSafety):
     for frame in range(1, 6):
       self.safety.set_timer(frame * 10000)
       torque += self.MAX_RATE_UP
-      self.assertTrue(self._tx_raw(self._lkas_msg(torque)))
-      self.assertFalse(self._tx_raw(self._ti_cmd_msg(torque + self.MAX_RATE_UP)), f"{frame=}")
       self.assertTrue(self._tx_raw(self._ti_cmd_msg(torque)))
+      self.assertTrue(self._tx_raw(self._lkas_msg(torque)))
+      self.assertFalse(self._tx_raw(self._lkas_msg(torque + self.MAX_RATE_UP)), f"{frame=}")
 
-  def test_ti_cmd_must_match_the_last_lkas_cmd(self):
+  def test_lkas_bounded_by_last_ti_cmd(self):
     self.safety.set_controls_allowed(True)
     self._set_prev_torque(0)
-    self.assertTrue(self._tx_raw(self._lkas_msg(self.MAX_RATE_UP)))
-    for other in (0, self.MAX_RATE_UP - 1, self.MAX_RATE_UP + 1, -self.MAX_RATE_UP):
-      self.assertFalse(self._tx_raw(self._ti_cmd_msg(other)), other)
     self.assertTrue(self._tx_raw(self._ti_cmd_msg(self.MAX_RATE_UP)))
-    # checking the TI command never moves the limiter: CAM_LKAS still steps from its own last value
-    self.assertTrue(self._tx_raw(self._lkas_msg(2 * self.MAX_RATE_UP)))
-    # a blocked CAM_LKAS resets the limiter to 0: the TI command cannot carry the blocked value
-    self.assertFalse(self._tx_raw(self._lkas_msg(5 * self.MAX_RATE_UP)))
+    for bad in (self.MAX_RATE_UP + 1, -1, -self.MAX_RATE_UP):
+      self.assertFalse(self._tx_raw(self._lkas_msg(bad)), bad)
+    self.assertTrue(self._tx_raw(self._lkas_msg(0)))
+    self.assertTrue(self._tx_raw(self._lkas_msg(self.MAX_RATE_UP)))
+    # checking CAM_LKAS never moves the TI limiter: CAM_LKAS2 still steps from its own last value
+    self.assertTrue(self._tx_raw(self._ti_cmd_msg(2 * self.MAX_RATE_UP)))
+    # a blocked CAM_LKAS2 resets the limiter to 0: CAM_LKAS cannot carry a non-zero value
     self.assertFalse(self._tx_raw(self._ti_cmd_msg(5 * self.MAX_RATE_UP)))
-    self.assertFalse(self._tx_raw(self._ti_cmd_msg(2 * self.MAX_RATE_UP)))
-    self.assertTrue(self._tx_raw(self._ti_cmd_msg(0)))
+    self.assertFalse(self._tx_raw(self._lkas_msg(self.MAX_RATE_UP)))
+    self.assertTrue(self._tx_raw(self._lkas_msg(0)))
 
-  def test_ti_cmd_after_controls_lost_is_zero(self):
+  def test_lkas_after_controls_lost_is_zero(self):
     self.safety.set_controls_allowed(True)
     self._set_prev_torque(0)
-    self.assertTrue(self._tx_raw(self._lkas_msg(self.MAX_RATE_UP)))
+    self.assertTrue(self._tx_raw(self._ti_cmd_msg(self.MAX_RATE_UP)))
     self.safety.set_controls_allowed(False)
-    # controls lost between the two messages of one frame: the TI command is blocked (it is not 0, and a 0 has to
-    # follow a CAM_LKAS 0 too); carcontroller's next frame (CAM_LKAS 0, then CAM_LKAS2 0) passes
-    self.assertFalse(self._tx_raw(self._ti_cmd_msg(self.MAX_RATE_UP)))
-    self.assertFalse(self._tx_raw(self._ti_cmd_msg(0)))
+    # controls lost between the two messages of one frame: non-zero CAM_LKAS is blocked, zero passes
+    self.assertFalse(self._tx_raw(self._lkas_msg(self.MAX_RATE_UP)))
     self.assertTrue(self._tx_raw(self._lkas_msg(0)))
     self.assertTrue(self._tx_raw(self._ti_cmd_msg(0)))
+    self.assertTrue(self._tx_raw(self._lkas_msg(0)))
 
-  def test_ti_cmd_bounded_on_its_own(self):
-    # even with the limiter's last value out of bounds (only possible by hand), the TI command stays within max_torque
+  def test_lkas_bounded_on_its_own(self):
+    # even with desired_torque_last out of bounds (only possible by hand), CAM_LKAS stays within max_torque
     top = self.MAX_TORQUE_LOOKUP[1][0]
     self.safety.set_controls_allowed(True)
     for t in (top + 1, -top - 1, 2047, -2048):
       self.safety.set_desired_torque_last(t)
-      self.assertFalse(self._tx_raw(self._ti_cmd_msg(t)), t)
-
-
-class TestMazdaTorqueInterceptorCmdSafety(TestMazdaTorqueInterceptorSafety):
-  """Runs the generic torque steering tests on the TI command (CAM_LKAS2, bus 1) instead of CAM_LKAS. As carcontroller
-  sends them, each TI command goes out right after the same value on CAM_LKAS (bus 0); the TI command's own result is
-  what the generic test checks."""
-  def _torque_cmd_msg(self, torque, steer_req=1):
-    return self._ti_cmd_msg(torque)
-
-  def _tx(self, msg):
-    if msg.addr == 0x249:
-      raw = ((msg.data[0] & 0x0F) << 8) | msg.data[1]
-      super()._tx(self.packer.make_can_msg_safety("CAM_LKAS", 0, {"LKAS_REQUEST": raw - 2048}))
-    return super()._tx(msg)
+      self.assertFalse(self._tx_raw(self._lkas_msg(t)), t)
 
 
 class TestMazdaTiSteer700Safety(TestMazdaTorqueInterceptorSafety):
   """(Stage 3, B) Gen1 + TI with the steering limit test: both steering messages limited to 700; the rate limits, the
   real-time delta and the driver allowance as without it. Every TI test runs with it."""
-  SAFETY_PARAM = int(MazdaSafetyFlags.TORQUE_INTERCEPTOR | MazdaSafetyFlags.TI_STEER_700)
-  MAX_TORQUE_LOOKUP = [0], [700]
-
-
-class TestMazdaTiSteer700CmdSafety(TestMazdaTorqueInterceptorCmdSafety):
-  """The generic torque steering tests on the TI command with the test's 700."""
   SAFETY_PARAM = int(MazdaSafetyFlags.TORQUE_INTERCEPTOR | MazdaSafetyFlags.TI_STEER_700)
   MAX_TORQUE_LOOKUP = [0], [700]
 
@@ -585,7 +612,9 @@ def test_ti_steer_700_needs_both_flags_and_auto_resume_keeps_the_tx_list():
       safety.set_desired_torque_last(t)
       safety.set_rt_torque_last(t)
       safety.set_torque_meas(t, t)
-      assert bool(safety.safety_tx_hook(packer.make_can_msg_safety("CAM_LKAS", 0, {"LKAS_REQUEST": t}))) == ok, (param, t)
+      msg = (packer.make_can_msg_safety("CAM_LKAS2", 1, {"LKAS_REQUEST": t, "CHKSUM": t, "KEY": 3294744160})
+             if ti_ok else packer.make_can_msg_safety("CAM_LKAS", 0, {"LKAS_REQUEST": t}))
+      assert bool(safety.safety_tx_hook(msg)) == ok, (param, t)
 
 
 def _rx_checks_valid(param, include_ti):

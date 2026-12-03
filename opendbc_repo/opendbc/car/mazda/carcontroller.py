@@ -8,10 +8,27 @@ from opendbc.car.mazda.values import CarControllerParams, Buttons, MazdaFlags
 VisualAlert = structs.CarControl.HUDControl.VisualAlert
 
 
+def _limit_ti_eps_torque(target: int, last: int, ti_torque: int, delta_up: int, delta_down: int) -> int:
+  """Rate-limit the parallel EPS CAM_LKAS command on TI cars while keeping it strictly between 0 and ti_torque."""
+  if ti_torque == 0:
+    return 0
+  lo, hi = (0, ti_torque) if ti_torque > 0 else (ti_torque, 0)
+  target = max(lo, min(hi, target))
+  step_hi = max(last, 0) + delta_up if target >= last else last
+  step_lo = min(last, 0) - delta_up if target <= last else last
+  if last > 0 and target < last:
+    step_lo = max(step_lo, last - delta_down)
+  elif last < 0 and target > last:
+    step_hi = min(step_hi, last + delta_down)
+  out = max(step_lo, min(step_hi, target))
+  return max(lo, min(hi, out))
+
+
 class CarController(CarControllerBase):
   def __init__(self, dbc_names, CP):
     super().__init__(dbc_names, CP)
     self.apply_torque_last = 0
+    self.eps_torque_last = 0
     self.packer = CANPacker(dbc_names[Bus.pt])
     self.brake_counter = 0
     self.params = CarControllerParams(CP)
@@ -61,17 +78,26 @@ class CarController(CarControllerBase):
       can_sends.append(mazdacan.create_alert_command(self.packer, CS.cam_laneinfo, ldw, steer_required))
 
     # send steering command
-    can_sends.append(mazdacan.create_steering_control(self.packer, self.CP,
-                                                      self.frame, apply_torque, CS.cam_lkas))
-    if _projection is not None:
-      _projection.emit('mazda.CAM_LKAS', apply_torque, CC.latActive, can_sends[-1])
-
     if self.torque_interceptor:
-      # Gen1 + Torque Interceptor: like mazda-frogpilot-dev, the TI (CAM_LKAS2, bus 1) gets the very same command
-      # as CAM_LKAS on bus 0, every frame. Below the stock LKAS speed (~28 mph) the EPS ignores CAM_LKAS, so the
-      # TI is the only actuator there; gating this on the TI's RUN state left it at zero (the low-speed dropout).
-      # The panda checks both messages against the same limits (opendbc/safety/modes/mazda.h).
+      # Gen1 + Torque Interceptor: the TI (CAM_LKAS2, bus 1) is the primary actuator and gets apply_torque at all
+      # speeds down to 0 mph. Below stock EPS LKAS speed (52 kph up / 45 kph down), keep CAM_LKAS (bus 0) at 0 so
+      # crossing ~10 kph with AOL active does not latch the EPS 0x241 fault (byte 6 0x24) and factory camera
+      # ERR_BIT_1/2; above stock EPS LKAS speed, smoothly ramp CAM_LKAS up to match apply_torque so EPS + TI steer
+      # together. CAM_LKAS2 goes out first so panda safety (mazda.h) checks the TI command and bounds CAM_LKAS by it.
+      eps_target = apply_torque if CS.hud_lkas_allowed_speed else 0
+      eps_torque = _limit_ti_eps_torque(eps_target, self.eps_torque_last, apply_torque,
+                                        self.params.STEER_DELTA_UP, self.params.STEER_DELTA_DOWN)
+      self.eps_torque_last = eps_torque
       can_sends.append(mazdacan.create_ti_steering_control(self.packer, apply_torque))
+      lkas_msg = mazdacan.create_steering_control(self.packer, self.CP, self.frame, eps_torque, CS.cam_lkas)
+      can_sends.append(lkas_msg)
+      if _projection is not None:
+        _projection.emit('mazda.CAM_LKAS', eps_torque, CC.latActive, lkas_msg)
+    else:
+      can_sends.append(mazdacan.create_steering_control(self.packer, self.CP,
+                                                        self.frame, apply_torque, CS.cam_lkas))
+      if _projection is not None:
+        _projection.emit('mazda.CAM_LKAS', apply_torque, CC.latActive, can_sends[-1])
 
     new_actuators = CC.actuators.as_builder()
     new_actuators.torque = apply_torque / self.params.STEER_MAX

@@ -137,7 +137,7 @@ def lkas_torque(dat):
 def test_carcontroller_ti_sends_same_command_limited_to_600():
   packer = CANPacker("mazda_2017")
   ci = CarInterface(ti_params(CAR.MAZDA_CX5))
-  run(ci, packer, ti=ti_feedback(packer))
+  run(ci, packer, speed=60.0, lkas_block=0, ti=ti_feedback(packer))
   parser = CANParser("mazda_2017", [("CAM_LKAS2", float("nan"))], 1)
   last = None
   for frame in range(100):
@@ -153,6 +153,43 @@ def test_carcontroller_ti_sends_same_command_limited_to_600():
   assert last == 600  # ramped at 10 per frame up to the TI limit
   # the TI message is never sent on the main or camera bus
   assert not sent(can_sends, 0x249, 0) and not sent(can_sends, 0x249, 2)
+
+
+def test_carcontroller_ti_gates_eps_cam_lkas_by_stock_speed_and_ramps_smoothly():
+  packer = CANPacker("mazda_2017")
+  ci = CarInterface(ti_params(CAR.MAZDA_CX5))
+  # Below stock EPS LKAS speed (52 kph up): TI (0x249) steers to 600 while EPS CAM_LKAS (0x243) stays 0
+  run(ci, packer, speed=30.0, lkas_block=1, ti=ti_feedback(packer))
+  for frame in range(70):
+    actuators, can_sends = ci.apply(control().as_reader(), (frame + 10) * 10_000_000)
+    lkas, ti = sent(can_sends, 0x243, 0), sent(can_sends, 0x249, 1)
+    assert lkas_torque(ti[0]) == actuators.torqueOutputCan
+    assert lkas_torque(lkas[0]) == 0
+  assert actuators.torqueOutputCan == 600
+
+  # Crossing above 52 kph with LKAS_BLOCK=0: CAM_LKAS ramps smoothly from 0 up to 600 at 10/frame
+  run(ci, packer, speed=60.0, lkas_block=0, ti=ti_feedback(packer))
+  prev_eps = 0
+  for frame in range(70, 140):
+    actuators, can_sends = ci.apply(control().as_reader(), (frame + 10) * 10_000_000)
+    lkas, ti = sent(can_sends, 0x243, 0), sent(can_sends, 0x249, 1)
+    eps_t = lkas_torque(lkas[0])
+    assert lkas_torque(ti[0]) == 600
+    assert 0 <= eps_t - prev_eps <= CarControllerParams.STEER_DELTA_UP
+    assert eps_t <= 600
+    prev_eps = eps_t
+  assert prev_eps == 600
+
+  # Dropping below 45 kph: CAM_LKAS ramps smoothly down to 0 at 25/frame while TI holds 600
+  run(ci, packer, speed=40.0, lkas_block=1, ti=ti_feedback(packer))
+  for frame in range(140, 175):
+    actuators, can_sends = ci.apply(control().as_reader(), (frame + 10) * 10_000_000)
+    lkas, ti = sent(can_sends, 0x243, 0), sent(can_sends, 0x249, 1)
+    eps_t = lkas_torque(lkas[0])
+    assert lkas_torque(ti[0]) == 600
+    assert 0 <= prev_eps - eps_t <= CarControllerParams.STEER_DELTA_DOWN
+    prev_eps = eps_t
+  assert prev_eps == 0
 
 
 def test_carcontroller_stock_no_ti_message():
