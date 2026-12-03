@@ -428,7 +428,7 @@ class TestModelManager(unittest.TestCase):
     session = runtime_app.StarShellSession.__new__(runtime_app.StarShellSession)
     session._mode, session.selected, session.input = ShellMode.SETTINGS, Destination.DRIVING_MODEL, mock.Mock()
     session.model_page, session.model_scroll, session.model_manager = "models:catalog", 0, manager
-    row = FeatureRow("model:missing2", "M", "", actions=(("Favorite", True), ("Get", True)))
+    row = FeatureRow("model:missing2", "M", "", available=True, actions=(("Favorite", True), ("Get", True)))
     session.model_snapshot = mock.Mock(return_value=SimpleNamespace(rows=(row,)))
     session._unavailable = mock.Mock()
     session._models_ui(FeatureUiAction("action", row, 1))

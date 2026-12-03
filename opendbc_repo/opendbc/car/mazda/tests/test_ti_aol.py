@@ -93,7 +93,7 @@ def test_stock_qualification_unchanged():
   # the stock cars are still stock-only, and never TI
   for model in CAR:
     cp = CarInterface.get_params(model, gen_empty_fingerprint(), [], False, False, False)
-    assert stock_qualified(cp) == (model in (CAR.MAZDA_CX5_2022, CAR.MAZDA_CX9_2021))
+    assert stock_qualified(cp) == (model in (CAR.MAZDA_CX5, CAR.MAZDA_CX5_2022, CAR.MAZDA_CX9_2021))
     assert not ti_aol.qualified(cp)
 
 

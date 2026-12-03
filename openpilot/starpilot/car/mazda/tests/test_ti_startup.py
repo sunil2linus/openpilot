@@ -211,7 +211,7 @@ def test_full_startup_sequence():
   assert not h.params.get_bool("ControlsReady")  # still selfdriveInitializing
   h.events = []  # selfdrived initialized (carState valid)
   h.step(card)
-  assert h.params.get_bool("ControlsReady") and card.ci_initialized
+  assert card.ci_initialized and wait_for(lambda: h.params.get_bool("ControlsReady"))
   assert h.pandad.mode == ('mazda', 8) and h.pandad.obd_can2()
   assert h.params.get_bool("ObdMultiplexingEnabled")
   h.step(card)  # pandaStates shows Mazda + TI: the multiplexing request is withdrawn (asynchronous write)

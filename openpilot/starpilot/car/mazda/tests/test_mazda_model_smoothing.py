@@ -24,7 +24,7 @@ from openpilot.starpilot.car.subaru.smoothing import filter_action
 from openpilot.starpilot.vehicle_preferences import VehicleStartupPreferences
 
 DT = 0.05   # 20 Hz model
-STEERING = (CAR.MAZDA_CX5_2022, CAR.MAZDA_CX9_2021)    # steer without the Torque Interceptor (not dashcam-only)
+STEERING = (CAR.MAZDA_CX5, CAR.MAZDA_CX5_2022, CAR.MAZDA_CX9_2021)    # steer without the Torque Interceptor (not dashcam-only)
 
 
 def mazda(model, ti=False):
@@ -185,6 +185,7 @@ def test_context_is_written_before_carparams_and_read_once_by_both():
 
 
 def test_unwritable_context_is_off_for_both_and_leaves_nothing_stale():
+  from unittest import mock
   with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as shm:
     cp = mazda(CAR.MAZDA_CX5_2022)
     saved, cp_bytes = cp_and_params(d, cp)
@@ -193,12 +194,9 @@ def test_unwritable_context_is_off_for_both_and_leaves_nothing_stale():
     assert M.install(cp, cp_bytes, True, None, path=blocker / 'smoothing-v1.json') == 0.
     path = Path(shm) / 'ctx' / 'smoothing-v1.json'
     assert M.install(cp, cp_bytes, True, None, path=path) == .1
-    path.parent.chmod(0o500)
-    try:
-      if M.install(cp, cp_bytes, False, None, path=path) == 0.:   # root may still write: then it is simply 0.0
-        assert M.read_frozen(cp, saved, path=path) == 0.
-    finally:
-      path.parent.chmod(0o700)
+    with mock.patch.object(M, '_write', side_effect=OSError('write failed')):
+      assert M.install(cp, cp_bytes, False, None, path=path) == 0.
+    assert M.read_frozen(cp, saved, path=path) == 0.
 
 
 # ---- every other car: nothing changes, bit for bit ----

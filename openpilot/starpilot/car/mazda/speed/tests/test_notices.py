@@ -234,6 +234,9 @@ def test_tagged():
 
 
 # ---------------- the selfdrived reader ----------------
+_PUT_MTIME = {}
+
+
 def put(path, **kw):
   raw = kw.pop("_raw", None)
   doc = {"v": 1, "sid": "abc", "seq": 1, "kind": "stop_ahead", "text1": "Stop ahead", "text2": "Cruise may not stop",
@@ -241,7 +244,9 @@ def put(path, **kw):
   with open(path, "wb") as f:
     f.write(raw if raw is not None else json.dumps(doc).encode())
   st = os.stat(path)
-  os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))   # a new mtime each write
+  new_mtime = max(st.st_mtime_ns, _PUT_MTIME.get(path, 0)) + 1_000_000
+  _PUT_MTIME[path] = new_mtime
+  os.utime(path, ns=(st.st_atime_ns, new_mtime))   # a strictly newer mtime each write (coarse FS clocks too)
 
 
 EMPTY = NS(alert_type="")
@@ -387,6 +392,7 @@ def selfdrived_fixture():
   drive.switchback_cooldown_ns = 300_000_000_000
   drive.switchback_cooldown = SwitchbackCooldown()
   drive.force_stop_hold_alert = HoldAlertState()
+  drive.aol_axis_decision = NS(desired_lateral=False, native_acknowledged=False, aol_speed_paused=False)
   drive.aol_car_state_log_ns, drive.conditional_car_state_valid = NOW - 10_000_000, True
   return drive, structs.CarState(canValid=True), NOW
 

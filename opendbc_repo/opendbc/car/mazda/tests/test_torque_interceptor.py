@@ -27,7 +27,7 @@ def test_not_requested_is_stock(model):
   assert int(prepared.flags) == int(MazdaFlags.GEN1)
   assert prepared.safetyConfigs[0].safetyParam == 0
   assert not installed(prepared)
-  assert prepared.dashcamOnly == (model not in (CAR.MAZDA_CX5_2022, CAR.MAZDA_CX9_2021))
+  assert prepared.dashcamOnly == (model not in (CAR.MAZDA_CX5, CAR.MAZDA_CX5_2022, CAR.MAZDA_CX9_2021))
   params = CarControllerParams(prepared)
   assert (params.STEER_MAX, params.STEER_DRIVER_MULTIPLIER) == (800, 1)
   assert Bus.body not in CarInterface.CarState.get_can_parsers(prepared)
