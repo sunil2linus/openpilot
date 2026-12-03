@@ -67,14 +67,14 @@ def test_aol_off_is_unchanged():
 
 
 def test_without_the_ti_nothing_changes():
-  for model in (CAR.MAZDA_CX5, CAR.MAZDA_6):
+  for model in (CAR.MAZDA_6, CAR.MAZDA_3):
     cp, policy, _ = startup(model, ti=False)
     assert not policy.intent_supported
     assert (int(cp.safetyConfigs[0].safetyParam), int(cp.alternativeExperience)) == (0, 0)
 
 
 def test_stock_aol_cars_unchanged():
-  for model in (CAR.MAZDA_CX5_2022, CAR.MAZDA_CX9_2021):
+  for model in (CAR.MAZDA_CX5, CAR.MAZDA_CX5_2022, CAR.MAZDA_CX9_2021):
     cp = CarInterface.get_params(model, gen_empty_fingerprint(), [], False, False, False)
     policy = policy_for(cp)
     assert policy.intent_supported and policy.safety_param_addition == 0 and policy.alternative_experience_addition == 32
@@ -153,7 +153,8 @@ def test_pause_on_brake_setting_default_is_zero():
 
 # Every place that consults the Mazda AOL qualification and what it uses for a TI car.
 WIRING = {
-  'openpilot/selfdrive/car/card.py': 'aol_qualified as qualified_mazda_aol',
+  'openpilot/starpilot/aol/card_native.py': 'aol_qualified as qualified_mazda_aol',
+  'openpilot/selfdrive/selfdrived/events.py': 'aol_qualified as mazda_aol_qualified',
   'openpilot/selfdrive/selfdrived/selfdrived.py': 'aol_qualified as qualified_mazda',
   'openpilot/starpilot/aol/temporary_steering.py': 'aol_qualified as mazda_qualified',
   'openpilot/starpilot/aol/transport_pause.py': 'aol_qualified as mazda_qualified',

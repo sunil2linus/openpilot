@@ -2,6 +2,7 @@ import math
 
 import numpy as np
 
+from openpilot.cereal import messaging
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.controls.lib.highway_correction_gain import KEY, HighwayCorrectionGain, predicted_lateral_accels, read_gain
 
@@ -119,6 +120,28 @@ def test_bypass_fades_without_steps():
   assert np.max(np.abs(np.diff(out))) < 1.5 * max_raw_step
 
 
+def test_limit_pauses_smoothing_until_the_actuator_delay_clears():
+  hcg = HighwayCorrectionGain()
+  _run(hcg, _weave(seconds=5.0), gain=0.5)
+  assert hcg.weight == 1.0
+  raw = 0.04 / _V_HWY ** 2
+  delay = 0.3
+  assert hcg.update(raw, _V_HWY, True, 0.5, False, steering_limited=True, actuator_delay_s=delay) == raw
+  for _ in range(round(delay / DT_CTRL)):
+    assert hcg.update(raw, _V_HWY, True, 0.5, False, actuator_delay_s=delay) == raw
+  weights = []
+  for _ in range(41):
+    hcg.update(raw, _V_HWY, True, 0.5, False, actuator_delay_s=delay)
+    weights.append(hcg.weight)
+  assert 0.4 < weights[20] < 0.6
+  assert weights[-1] == 1.0
+  assert np.max(np.diff(weights)) < 0.026
+
+  assert hcg.update(raw, _V_HWY, True, 0.5, False, steering_limited=True, actuator_delay_s=delay) == raw
+  for _ in range(100):
+    assert hcg.update(raw, _V_HWY, True, 0.5, False, actuator_delay_s=math.nan) == raw
+
+
 def test_active_from_40_mph():
   v = 40.0 * 0.44704
   raw = _weave(v_ego=v)
@@ -144,6 +167,26 @@ def test_gain_is_clamped():
   low = _run(HighwayCorrectionGain(), raw, gain=0.0)
   floor = _run(HighwayCorrectionGain(), raw, gain=0.1)
   np.testing.assert_allclose(low, floor, rtol=0, atol=1e-15)
+
+
+def test_prediction_reuses_only_the_same_model_packet():
+  hcg = HighwayCorrectionGain()
+
+  def packet(yaw_rate):
+    msg = messaging.new_message('modelV2')
+    msg.modelV2.position.t = [0., 2.]
+    msg.modelV2.velocity.x = [30., 30.]
+    msg.modelV2.orientationRate.z = [yaw_rate, yaw_rate]
+    return msg.as_reader().modelV2
+
+  first = packet(0.03125)
+  second = packet(0.0625)
+  predicted = hcg.predict(first)
+  assert predicted == (0.9375, 0.9375)
+  hcg.reset()
+  assert hcg.predict(first) is predicted
+  assert hcg.predict(second) == (1.875, 1.875)
+  assert hcg.predict(messaging.new_message('modelV2').as_reader().modelV2) is None
 
 
 def test_predicted_lateral_accels():

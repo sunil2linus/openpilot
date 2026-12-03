@@ -231,12 +231,12 @@ def assigns(tree, names):
 
 def test_modeld_has_the_tau_in_the_filter_and_the_delay():
   tree, _ = source('openpilot.selfdrive.modeld.modeld')
-  text = {ast.unparse(n) for n in assigns(tree, {'mazda_tau', 'lat_delay'})}
+  text = {ast.unparse(n) for n in assigns(tree, {'mazda_tau', 'steering_smoothing', 'lat_delay'})}
   assert "mazda_tau = mazda_smoothing(CP, params)" in text
-  assert ("lat_delay = sm['lateralDelay'].lateralDelay + LAT_SMOOTH_SECONDS + subaru_tau + volkswagen_tau + kona_tau + mazda_tau"
-          in text)
+  assert "steering_smoothing = subaru_tau + volkswagen_tau + kona_tau + bolt_tau + mazda_tau" in text
+  assert "lat_delay = sm['lateralDelay'].lateralDelay + LAT_SMOOTH_SECONDS + steering_smoothing" in text
   filters = [ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func) == 'filter_action']
-  assert filters == ['filter_action(action, prev_action, v_ego, subaru_tau + volkswagen_tau + kona_tau + mazda_tau)']
+  assert filters == ['filter_action(action, prev_action, v_ego, steering_smoothing)']
   imports = [ast.unparse(n) for n in tree.body if isinstance(n, ast.ImportFrom)]
   assert 'from openpilot.starpilot.car.mazda.model_smoothing import read_frozen as mazda_smoothing' in imports
   # read once, before the frame loop (frozen for the process)
@@ -252,8 +252,9 @@ def test_controlsd_has_the_tau_in_the_torque_and_lane_centering_delays():
   assert "self.mazda_smoothing = mazda_smoothing(self.CP, self.params)" in text
   assert "mazda_tau = getattr(self, 'mazda_smoothing', 0.0)" in text
   assert "lane_delay += kona_tau + mazda_tau" in text
-  torque = "lat_delay = self.sm['lateralDelay'].lateralDelay + LAT_SMOOTH_SECONDS + "
-  torque += "subaru_smooth_seconds(CS.vEgo, control_maximum(self)) + kona_tau + mazda_tau"
+  torque = ("lat_delay = self.sm['lateralDelay'].lateralDelay + LAT_SMOOTH_SECONDS + "
+            "subaru_smooth_seconds(CS.vEgo, control_maximum(self)) + kona_tau + "
+            "getattr(self, 'bolt_smoothing', 0.0) + getattr(self, 'mazda_smoothing', 0.0)")
   assert torque in text
   init = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == '__init__' and
               any(ast.unparse(x) == "self.mazda_smoothing = mazda_smoothing(self.CP, self.params)" for x in ast.walk(n)))
@@ -281,7 +282,7 @@ def modeld_env(cp, tau_reader, delay, speed):
   action = log.ModelDataV2.Action(desiredCurvature=.001, desiredAcceleration=-.25, shouldStop=True)
   return {'CP': cp, 'params': NoParams() if cp.brand != 'mazda' else None, 'receipt_owner': SimpleNamespace(load=object()),
           'v_ego': speed, 'subaru_smoothing': 0., 'subaru_smooth_seconds': lambda *args: 0., 'volkswagen_smoothing': lambda *args: 0.,
-          'kona_smoothing': lambda *args: 0., 'mazda_smoothing': tau_reader, 'LAT_SMOOTH_SECONDS': 0.,
+          'kona_smoothing': lambda *args: 0., 'bolt_smoothing': lambda *args: 0., 'mazda_smoothing': tau_reader, 'LAT_SMOOTH_SECONDS': 0.,
           'sm': {'lateralDelay': SimpleNamespace(lateralDelay=delay)}, 'action': action,
           'prev_action': log.ModelDataV2.Action(desiredCurvature=0.), 'filter_action': filter_action,
           'frame_delay': .05, 'action_delay': .025, 'inputs': {}, 'np': np}
@@ -292,7 +293,7 @@ def modeld_join(tree):
           isinstance(n.value.func, ast.Name) and n.value.func.id == 'filter_action']
 
 
-NAMES = {'kona_tau', 'mazda_tau', 'subaru_tau', 'volkswagen_tau', 'lat_delay', 'lat_action_t'}
+NAMES = {'kona_tau', 'bolt_tau', 'mazda_tau', 'subaru_tau', 'volkswagen_tau', 'steering_smoothing', 'lat_delay', 'lat_action_t'}
 
 
 @pytest.mark.parametrize('delay', (.2893982231616974, .3, .45))

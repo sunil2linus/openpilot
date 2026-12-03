@@ -19,6 +19,7 @@ from opendbc.car.fw_versions import match_fw_to_car
 from opendbc.car.honda.values import CAR, HondaFlags, DBC
 from opendbc.can.dbc import DBC as CANDBC
 from opendbc.safety.tests.libsafety import libsafety_py
+from openpilot.common.test import require_value
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
@@ -104,7 +105,7 @@ class TestHondaCurrentCaller(unittest.TestCase):
 
   def run_current_caller(self, *, candidate, word, fault=None, alternate_brake=False, alpha=False, speed_mps=12.5,
                          pedal=False, host_scenario=None, serialized=False, eps_pedal=None, hybrid=False, eps_end=95,
-                         eps_repeat=None, eps_brake_end=None, native_brake_first=False):
+                         eps_repeat=None, eps_brake_end=None, native_brake_first=False, diagnostic_from_start=False):
     safety = libsafety_py.libsafety
     with (
       OpenpilotPrefix(),
@@ -179,6 +180,8 @@ class TestHondaCurrentCaller(unittest.TestCase):
       self.assertEqual(safety.set_safety_hooks(cp.safetyConfigs[0].safetyModel.raw, word), 0)
       safety.set_aol_test_heartbeat(False)
       pandad = PandadOrder(safety, Path(os.environ['HONDA_NATIVE_LIBRARY']), Path(os.environ['HONDA_PANDAD_BRIDGE']))
+      if diagnostic_from_start:
+        pandad.reported_diagnostic_mask = 1 << 3
       # Decode the actual controller's on-wire fields; never substitute command flags.
       tx_dbc = ci.CC.packer.dbc
       steer_msg = tx_dbc.name_to_msg['STEERING_CONTROL']
@@ -244,6 +247,8 @@ class TestHondaCurrentCaller(unittest.TestCase):
           panda.pandaStates[0].safetyModel = cp.safetyConfigs[0].safetyModel
           panda.pandaStates[0].safetyParam, panda.pandaStates[0].alternativeExperience = word, 32
           panda.pandaStates[0].ignitionLine = True
+          if diagnostic_from_start:
+            panda.pandaStates[0].faults = ['interruptRateCan2']
           if tick >= 110 and fault in ('relay', 'diagnostic'):
             panda.pandaStates[0].faults = ['relayMalfunction' if fault == 'relay' else 'interruptRateCan2']
           panda.pandaStates[0].controlsAllowed = bool(safety.get_controls_allowed())
@@ -316,7 +321,7 @@ class TestHondaCurrentCaller(unittest.TestCase):
           self.assertTrue(cs.cruiseState.available)
           self.assertEqual(cs.cruiseState.enabled, 21 <= tick < (51 if native_brake_first else 50) and not cancelled or reengage)
           intent = decode_intent(published['aolIntentWire'].aolIntentWire)
-          self.assertIsNotNone(intent)
+          assert intent is not None
           # Initial receipt is unavailable until actual negotiator completes its zero acknowledgment.
           absent = messaging.new_message('aolSafetyWire', 0, valid=False, logMonoTime=now)
           current_receipt = receipt if receipt is not None else absent
@@ -397,6 +402,7 @@ class TestHondaCurrentCaller(unittest.TestCase):
             self.assertEqual(card.sm.logMonoTime['carControl'], previous_event.logMonoTime)
             self.assertFalse(outgoing)
             self.assertNotIn('sendcan', published)
+          assert card.aol_transport_feedback is not None
           row = {
             'tick': tick,
             'heartbeat': pandad.heartbeat,
@@ -408,7 +414,7 @@ class TestHondaCurrentCaller(unittest.TestCase):
             'stored_latch': card.aol_card_intent.allowed_latch,
             'latch_clear_reason': card.aol_card_intent.latch_clear_reason,
             'transport_failed': card.aol_transport_feedback.failed,
-            'axis': published.get('aolAxisState').to_dict() if 'aolAxisState' in published else None,
+            'axis': require_value(published.get('aolAxisState')).to_dict() if 'aolAxisState' in published else None,
             'previous_events': [(str(e.name), e.immediateDisable, e.softDisable, e.userDisable) for e in card.sm['onroadEvents']],
             'armed': intent.lateralArmed,
             'standard_enabled': sd.enabled,

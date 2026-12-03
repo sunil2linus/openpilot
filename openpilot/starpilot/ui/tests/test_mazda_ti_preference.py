@@ -73,8 +73,8 @@ def test_row_only_for_mazda():
     assert ti_row(owner_for(saved, cp, {})) is None
 
 
-def passive_cp(model=CAR.MAZDA_CX5):
-  """What card.py saves for a 2017-21 Gen1 Mazda without the TI: dashcam, passive, [noOutput, 0]."""
+def passive_cp(model=CAR.MAZDA_6):
+  """What card.py saves for a dashcam-only Gen1 Mazda without the TI: dashcam, passive, [noOutput, 0]."""
   from opendbc.car import structs
   cp = CarInterface.get_params(model, gen_empty_fingerprint(), [], False, False, False)
   assert cp.dashcamOnly
@@ -93,9 +93,11 @@ def card_passive(cp, openpilot_enabled=True):
 def test_row_shown_for_dashcam_mazda_and_toggle_works_from_dashcam_state():
   with tempfile.TemporaryDirectory() as directory:
     saved = Params(directory)
-    for model in (CAR.MAZDA_CX5, CAR.MAZDA_CX9, CAR.MAZDA_3, CAR.MAZDA_6):
+    cx5 = CarInterface.get_params(CAR.MAZDA_CX5, gen_empty_fingerprint(), [], False, False, False)
+    assert not cx5.dashcamOnly and capable(cx5)
+    for model in (CAR.MAZDA_CX9, CAR.MAZDA_3, CAR.MAZDA_6):
       assert capable(passive_cp(model))
-    cp = passive_cp()
+    cp = passive_cp(CAR.MAZDA_6)
     groups = {'vehicle': True, 'parked_preferences': True}
     owner = owner_for(saved, cp, groups)
     from openpilot.starpilot.ui.feature_settings_state import FeaturePage
@@ -106,7 +108,7 @@ def test_row_shown_for_dashcam_mazda_and_toggle_works_from_dashcam_state():
     assert owner.apply(replace(row_change(row), confirmation=True))
     assert saved.get_bool(KEY)
     # next startup: prepare() runs on the fresh interface params (safetyModel mazda), not on the saved passive CP
-    fresh = CarInterface.get_params(CAR.MAZDA_CX5, gen_empty_fingerprint(), [], False, False, False)
+    fresh = CarInterface.get_params(CAR.MAZDA_6, gen_empty_fingerprint(), [], False, False, False)
     started = VehicleStartupPreferences.read(saved, enabled=True).prepare(fresh)
     assert not started.dashcamOnly and not card_passive(started)
     assert [(int(getattr(c.safetyModel, 'raw', c.safetyModel)), int(c.safetyParam)) for c in started.safetyConfigs] == [(13, 8)]

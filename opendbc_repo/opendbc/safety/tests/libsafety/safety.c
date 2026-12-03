@@ -89,6 +89,21 @@ bool safety_test_rx_health_fixture(unsigned int variant, bool canfd) {
   return healthy;
 }
 
+int get_rx_checks_len(void) {
+  return current_safety_config.rx_checks_len;
+}
+
+// all RX checks valid, check stale last received age us ago
+void set_rx_checks_received(int stale, uint32_t age) {
+  for (int i = 0; i < current_safety_config.rx_checks_len; i++) {
+    rx_status[i].msg_seen = true;
+    rx_status[i].valid_checksum = true;
+    rx_status[i].valid_quality_flag = true;
+    rx_status[i].wrong_counters = 0;
+    rx_status[i].last_timestamp = (i == stale) ? (timer_cnt - age) : timer_cnt;
+  }
+}
+
 void set_controls_allowed(bool c){
   controls_allowed = c;
 }
@@ -441,6 +456,15 @@ bool tesla_preap_test_config_word(uint16_t index, uint16_t value) {
 }
 unsigned int tesla_preap_test_config_read(uint8_t *out) {
   return tesla_preap_pedal_config_read(out);
+}
+
+// Tesla scroll speed sync state for native tests: one bit per flag in declaration
+// order, whether a request was sent this session, and the request tokens in bits 16-23.
+unsigned int safety_test_tesla_sync_state(void) {
+  return (tesla_sync_enabled ? 1U : 0U) | (tesla_sync_seen ? 2U : 0U) | (tesla_sync_di_seen ? 4U : 0U) |
+    (tesla_sync_di_valid ? 8U : 0U) | (tesla_sync_neutral ? 16U : 0U) | (tesla_sync_blocked ? 32U : 0U) |
+    (tesla_sync_pending ? 64U : 0U) | (tesla_sync_drive ? 128U : 0U) | (tesla_sync_occupant ? 256U : 0U) |
+    (tesla_sync_native_active ? 512U : 0U) | ((tesla_sync_steps != 0U) ? 1024U : 0U) | (tesla_sync_tokens << 16U);
 }
 
 // A real foreign catalog must fail closed instead of acquiring the GV60 heartbeat.

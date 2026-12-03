@@ -10,7 +10,8 @@ from openpilot.starpilot.flm import producer_clock_equivalence as clock
 
 APPROVED = {
   'starpilot/car/volkswagen/model_smoothing.py': 'f26a0db1992a99d41b2b63626bc24ed6538cc89d9cfd4e96008e8c86126d7540',
-  'selfdrive/modeld/modeld.py': '3bff603dd5105e4adfb5a2ffe1e323d48abf99166c29c9e1fb8ded618c74ab5a',
+  'selfdrive/modeld/modeld.py': '51a746c9dd880c7eced9656aaf409b6e2738d1d8a0e57f0d458fc4bef286998f',
+  'starpilot/car/gm/model_smoothing.py': '1511413c76c32c815b83bb02f3454f743e046a09b8b654187fed3e1042d6949f',
   'starpilot/car/hyundai/model_smoothing.py': '28b1b8c64dd2d8e83f1bc71d39de7f797741d0911b39b7184a6e2d7d34d75243',
   'starpilot/car/mazda/model_smoothing.py': 'e97171506c66daafafa96a3f0f5c2dc2d8f0589718b75877ec9a7a700d145630',
   'visionipc/visionipc_py.cc': '6c131c4f5eccb9f822f1aaae63733f26b1427c52340b61c9cdaf6cd4aee2f89d',
@@ -21,7 +22,7 @@ APPROVED = {
 
 def test_exact_installed_upstream_closure_is_checked_before_contract():
   contract = clock.pinned_default_contract()
-  assert len(clock.PRODUCER_SOURCE_HASHES) == 22
+  assert len(clock.PRODUCER_SOURCE_HASHES) == 23
   assert {relative: expected for _, relative, expected in clock.PRODUCER_SOURCE_HASHES if relative in APPROVED} == APPROVED
   assert contract.producer_revision == clock.CLOSURE_SHA256
   assert contract.proof_sha256 == clock.CLOSURE_SHA256

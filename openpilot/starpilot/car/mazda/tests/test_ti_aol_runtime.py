@@ -100,13 +100,19 @@ def test_denial_while_moving_is_still_lost_permission():
 
 
 def test_stock_profile_stop_unchanged():
-  # the 2022 CX-5 (stock profile) keeps 7.0's behaviour: the new rule is for the TI profile only
+  # 7.0.3 pauses cleanly on stock 2022 CX-5 at standstill (expected_stopped_lateral_denial), while a rolling
+  # low-speed denial (stopped=False, speed=0.2) is still critical for stock (TI's rule covers 0 <= vEgoRaw <= 0.3).
   with ExitStack() as cleanup:
     sd, drive = runtime(cleanup, stock_cp(), True)
     for tick in (0, 1, 2):
       drive(tick, native_request_long=False, observed_state=state(engaged=True))
-    axis, _, _ = drive(3, native_request_long=False, allowed=False, observed_state=state(stopped=True, engaged=True))
-    assert str(axis.faultReason) == 'critical'
+    axis, st, _ = drive(3, native_request_long=False, allowed=False, observed_state=state(stopped=True, engaged=True))
+    assert not axis.lateralActive and axis.desiredLateral and str(axis.faultReason) == 'none'
+    assert 'controlsMismatch' not in names(sd) and not sd.aol_authority_lost and st.enabled
+    axis, _, _ = drive(4, native_request_long=False, observed_state=state(engaged=True, speed=0.2))
+    assert axis.lateralActive
+    axis, st, _ = drive(5, native_request_long=False, allowed=False, observed_state=state(engaged=True, speed=0.2))
+    assert str(axis.faultReason) == 'critical' and 'controlsMismatch' in names(sd) and not st.enabled
 
 
 @pytest.mark.parametrize('pedals', ['none', 'brake', 'brake_steering', 'gas'])

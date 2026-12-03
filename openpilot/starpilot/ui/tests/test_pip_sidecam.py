@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from contextlib import nullcontext
 from types import SimpleNamespace
+from openpilot.common.test import require_value
 from openpilot.starpilot.ui.onroad_customization import default_document
 from unittest.mock import patch
 from unittest.mock import Mock
@@ -458,6 +459,7 @@ def test_renderer_close_releases_every_gpu_and_ipc_resource_once():
   assert textures == [1, 2, 3]
   assert shaders == [9]
   assert images == [first, second]
+  assert isinstance(renderer.stream, PiPStream)
   assert not renderer.stream.connected
 
 
@@ -788,7 +790,7 @@ def test_camera_resolution_adaptation_preserves_saved_crop_and_side_identity():
   assert changed is not None and changed.width == 1344 and changed.height == 760
   assert changed.center_left == (315 * 1344 / 1928, 548 * 760 / 1208)
   assert changed.center_right == (1571 * 1344 / 1928, 539 * 760 / 1208)
-  assert changed.crop('right').x == changed.center_left[0] - changed.crop_size / 2
+  assert require_value(changed.crop('right')).x == changed.center_left[0] - changed.crop_size / 2
   assert mask.width == 1928 and mask.center_left == (315, 548)
   assert mask.for_frame(1928, 1208) is mask
   assert mask.for_frame(640, 480) is None
@@ -814,3 +816,28 @@ def test_white_balance_switch_follows_saved_choice(monkeypatch):
   FakeParams.value = False
   assert switch.enabled(0.5)
   assert not switch.enabled(1.5)
+
+
+def test_c4_shell_passes_full_panel_placements_and_saved_triggers():
+  from openpilot.starpilot.ui.runtime_app import StarShellSession
+  from openpilot.starpilot.ui.presentation import Profile
+  shell = StarShellSession.__new__(StarShellSession)
+  shell.profile = Profile.COMPACT
+  shell._pip_saved = SavedPiP((), enabled=True, mask=starting_mask(1928, 1208),
+                             on_blinker=False, on_bsm=True, invert=True)
+  shell._pip_signals_cache = Signals(True, False, False, True, False)
+  shell.pip_renderer = Mock()
+  shell.pip_renderer.render.return_value = "rendered"
+  document = default_document()
+  state = SimpleNamespace(customization=document)
+  shell._render_pip(Rect(0, 0, 476, 240), state)
+  options = shell.pip_renderer.render.call_args.kwargs
+  assert options["placements"] == {"left": Rect(0, 0, 476, 240), "right": Rect(0, 0, 476, 240)}
+  assert options["on_blinker"] is False and options["on_bsm"] is True and options["invert"] is True
+  submit, draw = Mock(), Mock()
+  shell._render_pip(Rect(0, 0, 476, 240), state, submit=submit)
+  shell.pip_renderer.render.call_args.kwargs["submit"]("pip_right", draw)
+  submit.assert_called_once_with("pip_left", draw)
+  document["layouts"]["compact"]["pip_left"]["enabled"] = False
+  shell._render_pip(Rect(0, 0, 476, 240), state)
+  assert shell.pip_renderer.render.call_args.kwargs["placements"] == {}

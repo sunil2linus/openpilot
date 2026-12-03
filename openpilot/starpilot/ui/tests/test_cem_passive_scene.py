@@ -39,8 +39,10 @@ def test_real_passive_scene_survives_control_reset(aol, lead_present):
                            safe_mode=ObservedBool(False, stamp), owner_context=owner_context(stamp),
                            selected_t_follow_s=1.45, selected_t_follow_observed_mono_ns=stamp)
   # Existing stop commitment precedence is unchanged; AOL never requests control.
+  assert proposal.decision is not None
   assert proposal.decision.reason.value == ('cem_stop' if not aol and not lead_present else 'manual_chill')
   assert proposal.override_experimental is (None if aol else not lead_present)
+  assert proposal.projected is not None
   assert proposal.projected.perceived_stop is (not lead_present)
   if aol:
     assert not host.projector.stop_detector.committed
@@ -48,9 +50,9 @@ def test_real_passive_scene_survives_control_reset(aol, lead_present):
   snapshot = SettingsSnapshot('test', 1, stamp, stamp, DocumentState.ABSENT, SafeModeState.ABSENT_FALSE, None, None, None)
   event = StatusPublisher().attach(None, proposal, snapshot, now_ns=stamp+1_000_000, drive_id=MONO, model_ns=stamp, car_state_ns=stamp)
   received = messaging.log_from_bytes(event.to_bytes())
-  args = {'now_ns': stamp+20_000_000, 'event_ns': stamp+1_000_000, 'drive_id': MONO, 'choice': ModeChoice.CEM,
-          'lateral_active': True, 'selfdrive_enabled': not aol, 'car_valid': True, 'system_long': True}
-  value = ConditionalPerceptionProjector().project(received.slcState, **args)
+  value = ConditionalPerceptionProjector().project(received.slcState, now_ns=stamp+20_000_000, event_ns=stamp+1_000_000,
+                                                   drive_id=MONO, choice=ModeChoice.CEM, lateral_active=True,
+                                                   selfdrive_enabled=not aol, car_valid=True, system_long=True)
   assert value is not None and value.perceived_stop is (not lead_present)
   state = replace(aol_light(), conditional_perception=value, longitudinal_active=not aol)
   assert stop_observed(state) is (not lead_present)
@@ -61,6 +63,7 @@ def test_real_passive_scene_survives_control_reset(aol, lead_present):
   assert light.call_count == (0 if lead_present else 1)
   data = gauge_data(state)
   if not lead_present:
+    assert data is not None
     assert data.indicator_type is IndicatorType.STOP_LIGHT
   else:
     assert data is None

@@ -315,13 +315,14 @@ class CarState(CarStateBase):
         pt_cp.ts_nanos["AcceleratorPedal2"]["AcceleratorPedal2"],
         pt_cp.ts_nanos["ECMEngineStatus"]["CruiseMainOn"],
         pt_cp.ts_nanos["EBCMRegenPaddle"]["RegenPaddle"])
+    control_word = gm_control_word(self.CP)
     if is_volt_longitudinal(self.CP):
       # Observe only actual resume/driver sources, using the finalized brake owner.
       alternate = is_volt_gateway_alternate_brake(self.CP) or (
         volt_camera_removed and bool(self.CP.flags & GMFlags.NO_ACCELERATOR_POS_MSG))
       c9 = self.CP.networkLocation == NetworkLocation.fwdCamera and not (
-        gm_control_word(self.CP) & (GMSafetyFlags.ASCM_INTERCEPT | GMSafetyFlags.SDGM) and
-        not gm_control_word(self.CP) & GMSafetyFlags.BRAKE_C9)
+        control_word & (GMSafetyFlags.ASCM_INTERCEPT | GMSafetyFlags.SDGM) and
+        not control_word & GMSafetyFlags.BRAKE_C9)
       brake = (("EBCMBrakePedalPosition", "BrakePedalPosition") if alternate else
                ("ECMEngineStatus", "BrakePressed") if c9 else ("ECMAcceleratorPos", "BrakePedalPos"))
       names = (("AcceleratorPedal2", "CruiseState", 100_000_000),
@@ -342,8 +343,8 @@ class CarState(CarStateBase):
         self.camera_pedal_profile is not None and self.camera_pedal_profile.volt and
         self.camera_pedal_profile.brake_source == BrakeSource.F1)
       c9 = self.CP.networkLocation == NetworkLocation.fwdCamera and (
-        not gm_control_word(self.CP) & (GMSafetyFlags.ASCM_INTERCEPT | GMSafetyFlags.SDGM) or
-        bool(gm_control_word(self.CP) & GMSafetyFlags.BRAKE_C9))
+        not control_word & (GMSafetyFlags.ASCM_INTERCEPT | GMSafetyFlags.SDGM) or
+        bool(control_word & GMSafetyFlags.BRAKE_C9))
       brake_name, brake_signal = (("EBCMBrakePedalPosition", "BrakePedalPosition") if alternate else
                                   ("ECMEngineStatus", "BrakePressed") if c9 else ("ECMAcceleratorPos", "BrakePedalPos"))
       names = (("ECMEngineStatus", "CruiseMainOn"), ("ECMPRDNL2", "PRNDL2"), (brake_name, brake_signal),
@@ -357,7 +358,7 @@ class CarState(CarStateBase):
       if self.camera_pedal_profile is not None and self.camera_pedal_profile.volt:
         self.gm_auto_hold_sources += ((pt_cp.ts_nanos["GAS_SENSOR"]["COUNTER_PEDAL"], 100_000_000),)
       # C9 is pressed authority, never analog force; missing-BE profiles retain minimum hold.
-      absent_be = c9 and bool(gm_control_word(self.CP) & (GMSafetyFlags.ASCM_INTERCEPT | GMSafetyFlags.SDGM))
+      absent_be = c9 and bool(control_word & (GMSafetyFlags.ASCM_INTERCEPT | GMSafetyFlags.SDGM))
       if alternate_force:
         self.gm_auto_hold_brake = pt_cp.vl["EBCMBrakePedalPosition"]["BrakePedalPosition"] / 208.
         if c9:
@@ -419,14 +420,16 @@ class CarState(CarStateBase):
     ret.standstill = abs(pt_cp.vl["EBCMWheelSpdRear"]["RLWheelSpd"]) <= STANDSTILL_THRESHOLD and \
                      abs(pt_cp.vl["EBCMWheelSpdRear"]["RRWheelSpd"]) <= STANDSTILL_THRESHOLD
 
-    if pt_cp.vl["ECMPRDNL2"]["ManualMode"] == 1:
+    gear = pt_cp.vl["ECMPRDNL2"]
+    self.gm_regen_gear = self.bolt_cc_profile and self.CP.carFingerprint in NO_ACC_BOLT_CAR and gear["PRNDL2"] in (5, 7)
+    if gear["ManualMode"] == 1:
       ret.gearShifter = self.parse_gear_shifter("T")
     else:
-      ret.gearShifter = self.parse_gear_shifter(self.shifter_values.get(pt_cp.vl["ECMPRDNL2"]["PRNDL2"], None))
+      ret.gearShifter = self.parse_gear_shifter(self.shifter_values.get(gear["PRNDL2"], None))
 
-    source_be_brake = (gm_control_word(self.CP) &
+    source_be_brake = (control_word &
                        (GMSafetyFlags.ASCM_INTERCEPT | GMSafetyFlags.SDGM).value and
-                       not gm_control_word(self.CP) & GMSafetyFlags.BRAKE_C9.value)
+                       not control_word & GMSafetyFlags.BRAKE_C9.value)
     if is_volt_cc_f1_profile(self.CP):
       ret.brakePressed = (pt_cp.vl["EBCMBrakePedalPosition"]["BrakePedalPosition"] >= 6 or
                           pt_cp.vl["ECMEngineStatus"]["BrakePressed"] != 0)
@@ -493,7 +496,10 @@ class CarState(CarStateBase):
       if new_sample:
         self.pedal_sensor_ts_nanos = sensor_ts
         self.pedal_sensor_counter = counter
-        self.pedal_sensor_healthy = bool(counter_changed and sensor["STATE"] == 0 and tracks_valid and checksum_valid)
+        state = sensor["STATE"]
+        state_ok = state == 0 or (state == 8 and bolt_pedal_profile and not removed_pedal and
+                                  self.CP.carFingerprint == CAR.CHEVROLET_BOLT_CC_2022_2023)
+        self.pedal_sensor_healthy = bool(counter_changed and state_ok and tracks_valid and checksum_valid)
       elif sensor_ts < self.pedal_sensor_ts_nanos:
         self.pedal_sensor_healthy = False
         self.pedal_sensor_ts_nanos = 0
