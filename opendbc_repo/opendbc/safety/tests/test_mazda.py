@@ -161,12 +161,17 @@ class TestMazdaTorqueInterceptorSafety(TestMazdaSafety):
       self.assertTrue(self._tx(self._ti_cmd_msg(ti_torque)))
       eps += self.MAX_RATE_UP
       self.assertTrue(self._tx(self._lkas_msg(eps)))
-    # Exceeding TI torque is blocked
-    self.assertFalse(self._tx(self._lkas_msg(ti_torque + 1)))
     # Ramp back down to 0 passes
     for eps in range(275, -1, -25):
       self.assertTrue(self._tx(self._ti_cmd_msg(ti_torque)))
       self.assertTrue(self._tx(self._lkas_msg(eps)))
+    # Exceeding TI torque is blocked and resets the EPS limiter back to 0
+    for step in range(1, 31):
+      self.assertTrue(self._tx(self._ti_cmd_msg(ti_torque)))
+      self.assertTrue(self._tx(self._lkas_msg(step * self.MAX_RATE_UP)))
+    self.assertFalse(self._tx(self._lkas_msg(ti_torque + 1)))
+    self.assertFalse(self._tx(self._lkas_msg(ti_torque)))
+    self.assertTrue(self._tx(self._lkas_msg(0)))
 
   def test_ti_cmd_blocked_when_not_allowed(self):
     self.safety.set_controls_allowed(False)
@@ -256,7 +261,11 @@ class TestMazdaTorqueInterceptorSafety(TestMazdaSafety):
       torque += self.MAX_RATE_UP
       self.assertTrue(self._tx_raw(self._ti_cmd_msg(torque)))
       self.assertTrue(self._tx_raw(self._lkas_msg(torque)))
-      self.assertFalse(self._tx_raw(self._lkas_msg(torque + self.MAX_RATE_UP)), f"{frame=}")
+    # Neither message can take a second MAX_RATE_UP step in the same frame; a CAM_LKAS violation also resets EPS last
+    self.assertFalse(self._tx_raw(self._lkas_msg(torque + self.MAX_RATE_UP)))
+    self.assertFalse(self._tx_raw(self._lkas_msg(torque)))
+    self.assertTrue(self._tx_raw(self._lkas_msg(0)))
+    self.assertFalse(self._tx_raw(self._ti_cmd_msg(torque + 2 * self.MAX_RATE_UP)))
 
   def test_lkas_bounded_by_last_ti_cmd(self):
     self.safety.set_controls_allowed(True)
