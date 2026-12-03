@@ -37,6 +37,16 @@ def create_lkas11(packer, frame, CP, apply_torque, steer_req,
                   torque_fault, lkas11, sys_warning, sys_state, enabled,
                   left_lane, right_lane,
                   left_lane_depart, right_lane_depart, ray_lka_icon=None, aol_lka_icon=None):
+  if CP.carFingerprint == CAR.HYUNDAI_I30_2026:
+    values = dict(lkas11)
+    values["CR_Lkas_StrToqReq"] = apply_torque
+    values["CF_Lkas_ActToi"] = steer_req
+    values["CF_Lkas_ToiFlt"] = torque_fault or lkas11["CF_Lkas_ToiFlt"]
+    values["CF_Lkas_MsgCount"] = frame % 16
+    data = packer.make_can_msg("LKAS11", 0, values)[1]
+    values["CF_Lkas_Chksum"] = hyundai_checksum(data[:6] + data[7:])
+    return packer.make_can_msg("LKAS11", 0, values)
+
   values = {s: lkas11[s] for s in [
     "CF_Lkas_LdwsActivemode",
     "CF_Lkas_LdwsSysState",
@@ -66,6 +76,7 @@ def create_lkas11(packer, frame, CP, apply_torque, steer_req,
   if CP.carFingerprint in (CAR.HYUNDAI_SONATA, CAR.HYUNDAI_PALISADE, CAR.KIA_NIRO_EV, CAR.KIA_NIRO_HEV_2021, CAR.KIA_NIRO_PHEV_2022, CAR.HYUNDAI_SANTA_FE,
                            CAR.HYUNDAI_IONIQ_EV_2020, CAR.HYUNDAI_IONIQ_PHEV, CAR.KIA_SELTOS, CAR.HYUNDAI_ELANTRA_2021, CAR.GENESIS_G70_2020,
                            CAR.HYUNDAI_ELANTRA_HEV_2021, CAR.HYUNDAI_SONATA_HYBRID, CAR.HYUNDAI_KONA_EV, CAR.HYUNDAI_KONA_HEV, CAR.HYUNDAI_KONA_EV_2022,
+                         CAR.HYUNDAI_KONA_EV_2023_NON_SCC,
                            CAR.HYUNDAI_SANTA_FE_2022, CAR.KIA_K5_2021, CAR.HYUNDAI_IONIQ_HEV_2022, CAR.HYUNDAI_SANTA_FE_HEV_2022,
                            CAR.HYUNDAI_SANTA_FE_PHEV_2022, CAR.KIA_STINGER_2022, CAR.KIA_K5_HEV_2020, CAR.KIA_CEED, CAR.KIA_XCEED_PHEV, CAR.KIA_CEED_PHEV,
                            CAR.HYUNDAI_AZERA_6TH_GEN, CAR.HYUNDAI_AZERA_HEV_6TH_GEN, CAR.HYUNDAI_CUSTIN_1ST_GEN, CAR.HYUNDAI_KONA_2022,

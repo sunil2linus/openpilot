@@ -16,6 +16,7 @@ from openpilot.starpilot.ui.raylib import rl
 import pytest
 
 from openpilot.cereal import log, messaging
+from openpilot.starpilot.ui.brand import DISPLAY_VERSION
 from openpilot.starpilot.ui.onroad_state import AlertSize, ObservationKind
 from openpilot.starpilot.ui.runtime_snapshot import RuntimeSnapshotAdapter as NativeRuntimeSnapshotAdapter, current_alert, current_message, display_message
 from openpilot.starpilot.ui.settings_state import Destination
@@ -92,7 +93,7 @@ def ui_fake():
   sm.put("deviceState", NS(started=True, networkType=NS(raw=1), networkStrength=NS(raw=2), lastAthenaPingTime=NOW,
                            maxTempC=65.6, thermalStatus=log.DeviceState.ThermalStatus.ok))
   sm.put("pandaStates", [NS(pandaType=log.PandaState.PandaType.tres, ignitionLine=True, ignitionCan=False)])
-  sm.put("carState", NS(vEgoCluster=15.0, vEgo=16.0, vCruiseCluster=80.0))
+  sm.put("carState", NS(vEgoCluster=15.0, vEgo=16.0, vCruiseCluster=80.0, standstill=False))
   sm.put("carControl", NS(latActive=True, longActive=False, actuators=NS(torque=0.3)))
   sm.put("selfdriveState", NS(experimentalMode=False, alertSize=NS(raw=0), alertStatus=NS(raw=0),
                                alertText1="", alertText2=""))
@@ -275,7 +276,7 @@ class TestRuntimeSnapshot(unittest.TestCase):
             ui.is_metric = metric
             home = adapter.build(ShellMode.HOME, now_ns=NOW).home
             self.assertEqual(home.temperature_c, temperature)
-            self.assertEqual(home.metric, metric)
+            self.assertEqual(home.temperature_metric, metric)
             text.reset_mock()
             edge.reset_mock()
             view._sidebar(home)
@@ -398,7 +399,38 @@ class TestRuntimeSnapshot(unittest.TestCase):
     ui.sm.replay_sample = ui.replay_sample
     adapter = NativeRuntimeSnapshotAdapter(ui)
     self.assertFalse(adapter.confirmed_offroad())
+    self.assertFalse(adapter.model_download_allowed())
     self.assertFalse(adapter.build(ShellMode.HOME).device.offroad)
+
+  def test_bench_download_requires_fresh_offroad_without_relaxing_other_actions(self):
+    ui = ui_fake()
+    ui.started = False
+    ui.sm['deviceState'].started = False
+    ui.params.values['IsOffroad'] = '1'
+    ui.sm.messages['pandaStates'] = []
+    ui.sm.seen['pandaStates'] = False
+    adapter = RuntimeSnapshotAdapter(ui)
+    self.assertFalse(adapter.confirmed_offroad())
+    self.assertTrue(adapter.model_download_allowed())
+    ui.params.values['IsOffroad'] = '0'
+    self.assertFalse(adapter.model_download_allowed())
+    ui.params.values['IsOffroad'] = '1'
+    ui.sm['deviceState'].started = True
+    self.assertFalse(adapter.model_download_allowed())
+    ui.sm['deviceState'].started = False
+    ui.sm.valid['deviceState'] = False
+    self.assertFalse(adapter.model_download_allowed())
+    ui.sm.valid['deviceState'] = True
+    ui.sm.put('pandaStates', [], age_ns=400_000_000)
+    self.assertFalse(adapter.model_download_allowed())
+    ui.sm.put('pandaStates', [])
+    self.assertTrue(adapter.model_download_allowed())
+    ui.sm.put('pandaStates', [NS(ignitionLine=False, ignitionCan=False)], age_ns=400_000_000)
+    self.assertFalse(adapter.model_download_allowed())
+    ui.sm.logMonoTime['deviceState'] -= 2_000_000_000
+    ui.sm.seen['pandaStates'] = False
+    ui.sm.messages['pandaStates'] = []
+    self.assertFalse(adapter.model_download_allowed())
 
   def test_replay_epoch_resets_projectors_and_saved_layout_cache(self):
     from openpilot.tools.replay.display_clock import ClockSample
@@ -492,7 +524,7 @@ class TestRuntimeSnapshot(unittest.TestCase):
       snapshot = adapter.build(ShellMode.HOME, now_ns=NOW + frame * 500_000_000)
       self.assertEqual(snapshot.home.commit, f'commit{frame}')
       self.assertEqual(snapshot.home.branch, f'branch{frame}')
-      self.assertEqual(snapshot.home.description, f'7.0 / detail{frame}')
+      self.assertEqual(snapshot.home.description, f'{DISPLAY_VERSION} / detail{frame}')
       self.assertEqual(snapshot.home.paired, frame % 2 == 0)
       self.assertTrue(snapshot.home.bluetooth)
       self.assertFalse(snapshot.onroad.camera_available)
@@ -862,12 +894,12 @@ class TestRuntimeSnapshot(unittest.TestCase):
     ui.params.values["Version"] = "0.11.2"
     ui.params.values["UpdaterCurrentDescription"] = "0.11.2 / Domathon"
     snapshot = RuntimeSnapshotAdapter(ui).build(ShellMode.HOME, now_ns=NOW)
-    self.assertEqual(snapshot.home.version, "7.0")
-    self.assertEqual(snapshot.home.description, "7.0 / Domathon")
+    self.assertEqual(snapshot.home.version, DISPLAY_VERSION)
+    self.assertEqual(snapshot.home.description, f"{DISPLAY_VERSION} / Domathon")
     self.assertEqual(ui.params.values["Version"], "0.11.2")
     self.assertEqual(ui.params.values["UpdaterCurrentDescription"], "0.11.2 / Domathon")
     ui.params.values.pop("UpdaterCurrentDescription")
-    self.assertEqual(RuntimeSnapshotAdapter(ui).build(ShellMode.HOME, now_ns=NOW).home.description, "7.0")
+    self.assertEqual(RuntimeSnapshotAdapter(ui).build(ShellMode.HOME, now_ns=NOW).home.description, DISPLAY_VERSION)
 
   def test_nested_curve_independent_of_outer_slc_validity(self):
     ui = self.vehicle_ui(carFingerprint="", openpilotLongitudinalControl=True, pcmCruise=False)

@@ -1,4 +1,5 @@
-#pragma once
+#ifndef SAFETY_MODES_GM_H
+#define SAFETY_MODES_GM_H
 
 #include "opendbc/safety/declarations.h"
 #include "opendbc/safety/can_tx.h"
@@ -412,7 +413,7 @@ static void gm_rx_hook(const CANPacket_t *msg) {
       bool set = (button != GM_BTN_SET) && (cruise_button_prev == GM_BTN_SET);
       bool res = (button == GM_BTN_RESUME) && (cruise_button_prev != GM_BTN_RESUME);
       if (set || res) {
-        controls_allowed = true;
+        enter_controls();
       }
 
       // exit controls on cancel press
@@ -511,7 +512,8 @@ static void gm_rx_hook(const CANPacket_t *msg) {
       const int track2 = (msg->data[2] << 8) | msg->data[3];
       const uint8_t state = msg->data[4] >> 4;
       const uint8_t counter = msg->data[4] & 0xFU;
-      gm_pedal_sensor_good = (state == 0U) && (gm_pedal_crc(msg) == msg->data[5]) &&
+      const bool state_ok = (state == 0U) || ((state == 8U) && gm_bolt_pedal_drive_supported);
+      gm_pedal_sensor_good = state_ok && (gm_pedal_crc(msg) == msg->data[5]) &&
                              (!gm_pedal_counter_seen || (counter != gm_pedal_counter_last)) &&
                              (track1 <= 4095) && (track2 <= 4095);
       gm_pedal_counter_seen = true;
@@ -1923,3 +1925,5 @@ const safety_hooks gm_hooks = {
   .tx = gm_bolt_cc_tx,
   .fwd = gm_bolt_cc_fwd,
 };
+
+#endif  // SAFETY_MODES_GM_H

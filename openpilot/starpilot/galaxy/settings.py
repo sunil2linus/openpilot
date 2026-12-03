@@ -15,6 +15,7 @@ from typing import Protocol, cast
 
 from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner, AGGRESSIVE_COOLING_KEY
 from openpilot.starpilot.galaxy.setting_descriptions import description
+from openpilot.starpilot.galaxy.settings_mode import read_mode, save_mode
 from openpilot.starpilot.galaxy.localization_settings import LocalizationSettingsOwner
 from openpilot.starpilot.ui.controller_feature import SETUP_ACTION, SETUP_QUESTION
 from openpilot.starpilot.ui.vehicle_bool import VEHICLE_BOOL_KEYS, confirmation_question as vehicle_question
@@ -27,7 +28,7 @@ from openpilot.starpilot.audio.alert_volume import SPECS as SOUND_SPECS
 from openpilot.starpilot.ui.presentation import Profile
 from openpilot.common.hardware import HARDWARE
 from openpilot.starpilot.ui.feature_settings_state import (
-  FeatureRow, FeatureSettingsRequest, FEATURE_CONFIRM_ACTIONS, is_heading, is_long_confirm_action, row_change, row_default,
+  FeatureRow, FeatureSettingsRequest, SettingLevel, setting_levels, FEATURE_CONFIRM_ACTIONS, is_heading, is_long_confirm_action, row_change, row_default,
 )
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.galaxy.device_settings import CALIBRATION_RESET, DRIVER_MONITORING_RESET, KEY as VOACC_KEY, HOLD_KEY, DeviceSettingsOwner
@@ -40,7 +41,7 @@ from openpilot.starpilot.ui.vasm_owner import ANNOTATION as VASM_ANNOTATION, RES
 
 
 PAGES = frozenset(("hub", "developer", "localization", "starport_options", "vehicle",
-                   "slc", "lane", "lane_change", "profiles", "personalities",
+                   "slc", "lane", "lane_change", "profiles", "profiles/developer", "personalities",
                    "traffic", "aggressive", "standard", "relaxed",
                    "curve", "torque", "torque/developer", "tuning", "torque/bluepilot", "aol", "wheel", "appearance", "display",
                    "data", "power", "sounds", "pip", "sentry", "vasm",
@@ -99,7 +100,7 @@ class ContextSource(Protocol):
   def sample(self) -> AuthorityContext: ...
 
 
-def _qualified(ctx: AuthorityContext, group: str) -> bool:
+def _qualified(ctx: AuthorityContext, group: str, *, params=None) -> bool:
   cp = ctx.cp
   if group == "preferences":
     return True
@@ -126,7 +127,8 @@ def _qualified(ctx: AuthorityContext, group: str) -> bool:
     if group in ("conditional", "conditional_wheel", "long_output"):
       return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal) and not cp.notCar and not cp.dashcamOnly and not cp.passive)
     if group == "slc":
-      return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal) and
+      from openpilot.starpilot.car.hyundai.software_cruise_settings import slc_configurable
+      return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal or slc_configurable(cp, params)) and
                   not cp.notCar and not cp.dashcamOnly and not cp.passive)
     if group == "long":
       return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal) and
@@ -317,11 +319,14 @@ class LiveContextSource:
         return False
       try:
         self._messages()
-        if not self.borrowed_messages and not hasattr(self.messages, 'snapshot'):
-          self.messages.update(0)
+        messages = self.messages
+        if messages is None:
+          return False
+        if not self.borrowed_messages and not hasattr(messages, 'snapshot'):
+          messages.update(0)
         if self.physical is None:
           from openpilot.starpilot.drive_state.evidence import PhysicalSource
-          self.physical = PhysicalSource(self.messages, mono=self.mono_clock, boot=self.boot_clock)
+          self.physical = PhysicalSource(messages, mono=self.mono_clock, boot=self.boot_clock)
         return self.physical.allowed()
       except (OSError, RuntimeError, AttributeError, KeyError, TypeError, ValueError):
         return False
@@ -406,8 +411,9 @@ def _session_key(token: str) -> bytes:
   return hashlib.sha256(token.encode("ascii")).digest()
 
 
-def _projection(row: FeatureRow) -> dict:
-  return {"label": row.label, "value": row.value, "choices": list(row.choices), "step": row.step,
+def _projection(row: FeatureRow, default_level: SettingLevel = SettingLevel.SIMPLE) -> dict:
+  return {"id": row.key, "level": row.level if row.level is not None else default_level, "label": row.label,
+          "value": row.value, "choices": list(row.choices), "step": row.step,
           "minimum": row.minimum, "maximum": row.maximum, "unit": row.unit,
           "available": row.available, "reason": description(row), "learnedValue": row.learned_value,
           "page": row.page if row.page in PAGES else "", "action": bool(row.key and row.available and not row.page),
@@ -421,6 +427,8 @@ def _projection(row: FeatureRow) -> dict:
           **({"coordinateLocked": row.coordinate_locked} if row.coordinate_locked is not None else {}),
           **({"learningEligible": row.learning_eligible} if row.learning_eligible is not None else {}),
           "heading": is_heading(row.key), "collapsed": bool(row.collapsed),
+          **({"status": True} if row.status else {}),
+          **({"links": [{"label": label, "url": url} for label, url in row.links if url.startswith("https://")]} if row.links else {}),
           **({"previewSound": row.key} if row.key in SOUND_SPECS else {})}
 
 
@@ -525,6 +533,9 @@ class SettingsGateway:
     if close is not None:
       close()
 
+  def settings_mode(self, mode=None, *, authorized=lambda: True) -> dict:
+    return read_mode(self.params) if mode is None else save_mode(self.params, mode, authorized=authorized)
+
   def diagnostics(self) -> dict:
     """Read the same bounded, non-secret presentation used by driving settings."""
     with self.lock:
@@ -557,7 +568,7 @@ class SettingsGateway:
       if not session_valid():
         return False
       fresh = self.context.sample() if live else ctx
-      return fresh.cp_raw == ctx.cp_raw and _qualified(fresh, group)
+      return fresh.cp_raw == ctx.cp_raw and _qualified(fresh, group, params=self.params)
     return FeatureSettingsOwner(self.params, authorized,
                                 learning_messages=lambda: self.context._messages() if isinstance(self.context, LiveContextSource) else None,
                                 vehicle_fingerprint=lambda: getattr(current().cp, "carFingerprint", None),
@@ -650,7 +661,7 @@ class SettingsGateway:
 
   def _state(self, page: str, ctx: AuthorityContext):
     if page == "localization":
-      return self._localization_owner(ctx).snapshot()
+      return self._localization_owner(ctx).snapshot(include_temperature=True)
     if page == "starport_options":
       return self._device_settings_owner(ctx).snapshot(page)
     if page == "developer":
@@ -664,7 +675,7 @@ class SettingsGateway:
     if page == "power":
       state = self._power_owner(ctx).snapshot()
       rows = tuple(replace(row, value=row.value.removesuffix(" h").removesuffix(" V"), choices=(),
-                           default_value=row.default_value.removesuffix(" h").removesuffix(" V"),
+                           default_value=None if row.default_value is None else row.default_value.removesuffix(" h").removesuffix(" V"),
                            minimum=1 if row.key == HOURS else 11.8, maximum=30 if row.key == HOURS else 12.5,
                            step=1 if row.key == HOURS else 0.1, unit="h" if row.key == HOURS else "V")
                    if row.key in (HOURS, VOLTS) else row for row in state.rows)
@@ -726,9 +737,11 @@ class SettingsGateway:
       view_id = secrets.token_urlsafe(24)
       self.views[view_id] = _View(_session_key(token), generation, page, state.rows, ctx.cp_raw, self.clock() + TTL)
     scope = hashlib.sha256(_session_key(token) + generation + (ctx.cp_raw or b"")).digest()
-    result = {"page": page, "title": state.title, "subtitle": state.subtitle, "parked": state.parked,
+    result = {"page": page, "title": state.title, "subtitle": state.subtitle, "parked": state.parked, "level": state.level,
+              "levels": sorted({state.row_level(row) for row in state.rows if not is_heading(row.key)}),
+              "settingsMode": read_mode(self.params)["mode"],
               "vehicleIdentified": bool(ctx.cp is not None and getattr(ctx.cp, "carFingerprint", None)),
-              "rows": [{**_projection(row), "revision": hashlib.sha256(scope + repr(row).encode()).hexdigest()}
+              "rows": [{**_projection(row, state.level), "revision": hashlib.sha256(scope + repr(row).encode()).hexdigest()}
                        for row in state.rows], "view": view_id}
     if page == "hub" or any(row.page for row in state.rows):
       rows_by_page = {page: state}
@@ -738,6 +751,19 @@ class SettingsGateway:
         if name not in rows_by_page:
           rows_by_page[name] = self._state(name, ctx)
         return rows_by_page[name]
+
+      def presentation_page(name: str):
+        if name not in PAGES:
+          return None
+        try:
+          return page_state(name)
+        except SettingsUnavailable:
+          return None
+
+      for source, projected in zip(state.rows, result["rows"], strict=True):
+        child = presentation_page(source.page) if source.page else None
+        if child is not None:
+          projected["levels"] = sorted(setting_levels(child, presentation_page))
 
       def has_car_control(name: str, visited: frozenset[str] = frozenset()) -> bool:
         if name in visited or name not in PAGES:
@@ -754,15 +780,19 @@ class SettingsGateway:
         visible[name] = found
         return found
       if page == "hub":
-        result["sections"] = []
+        sections = []
         for section_id, title, names in CAR_CONTROL_SECTIONS:
           pages = [{"id": name, "title": page_state(name).title} for name in names if has_car_control(name)]
           if pages:
-            result["sections"].append({"id": section_id, "title": title, "pages": pages})
+            sections.append({"id": section_id, "title": title, "pages": pages})
+        result["sections"] = sections
       else:
         for source, projected in zip(state.rows, result["rows"], strict=False):
           if source.page:
             projected["carVisible"] = has_car_control(source.page)
+      result["levels"] = sorted(setting_levels(state, presentation_page))
+      result["pageLevels"] = {name: sorted(setting_levels(snapshot, presentation_page))
+                             for name, snapshot in list(rows_by_page.items()) if name != "hub"}
     if page == "vasm":
       result["editor"] = editor
       result["editorRow"] = next((index for index, row in enumerate(state.rows) if row.key == VASM_ANNOTATION), -1)

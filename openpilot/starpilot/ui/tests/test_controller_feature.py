@@ -1,6 +1,7 @@
 """One shared saved steering-controller choice with exact source and CP guards."""
 
 from unittest.mock import Mock
+from openpilot.common.test import require_value
 from openpilot.starpilot.galaxy.settings import ContextSource
 from pathlib import Path
 import tempfile
@@ -56,7 +57,7 @@ class TestControllerFeature(unittest.TestCase):
       with self.subTest(vehicle=vehicle):
         self.cp = interfaces[vehicle].get_non_essential_params(vehicle)
         row = self.require_row()
-        self.assertIsNotNone(row)
+        assert row is not None
         self.assertTrue(row.available)
         self.assertEqual((row.label, row.value), ('Steering Controller', 'StarPilot Controller'))
         self.assertEqual(row.choices, ('Stock Controller', 'StarPilot Controller'))
@@ -75,7 +76,7 @@ class TestControllerFeature(unittest.TestCase):
     self.cp = interfaces[HONDA.HONDA_FIT_4G].get_non_essential_params(HONDA.HONDA_FIT_4G)
     self.assertEqual(self.cp.lateralTuning.which(), 'torque')
     self.assertEqual(self.require_row().choices, ('Stock Controller', 'StarPilot Controller'))
-    self.assertEqual(self.require_row().value, 'Stock Controller')
+    self.assertEqual(self.require_row().value, 'StarPilot Controller')
     learning = self.require_row('ForceAutoTuneOff')
     self.assertEqual(learning.label, 'Use StarPilot Auto Learn')
     self.assertEqual(learning.value, 'On')
@@ -85,11 +86,12 @@ class TestControllerFeature(unittest.TestCase):
     self.assertIsNone(self.params.get('ForceAutoTuneOff'))
     self.assertIsNone(self.params.get(DOCUMENT_KEY))
 
-  def test_stock_pid_keeps_learning_preference_without_exposing_a_toggle(self):
+  def test_stock_pid_exposes_controller_choice_without_mutating_cp(self):
     self.cp = interfaces[HONDA.HONDA_CIVIC].get_non_essential_params(HONDA.HONDA_CIVIC)
     self.assertEqual(self.cp.lateralTuning.which(), 'pid')
     original = self.cp.as_reader().as_builder().to_bytes()
-    self.assertIsNone(self.row())  # No torque-only controller/manual editor.
+    self.assertEqual(self.require_row().choices, ('Stock Controller', 'Torque Controller', 'StarPilot Controller'))
+    self.assertEqual(self.require_row().value, 'Stock Controller')
     self.assertIsNone(self.row('ForceAutoTuneOff'))
     self.assertTrue(read_preference(self.params, self.cp).enabled)
     self.assertIsNone(self.params.get('ForceAutoTuneOff'))
@@ -127,6 +129,7 @@ class TestControllerFeature(unittest.TestCase):
         self.assertEqual(steering_controller(cp), expected)
 
   def test_learning_capability_rejects_unknown_angle_and_passive_cp(self):
+    assert self.cp is not None
     original = self.cp.as_reader().as_builder()
     for failure in ('unknown', 'brand', 'angle', 'passive', 'dashcam', 'not_car', 'nonfinite'):
       with self.subTest(failure=failure):
@@ -171,7 +174,7 @@ class TestControllerFeature(unittest.TestCase):
   def test_stale_document_cp_and_authority_rejected(self):
     row = self.require_row()
     request = required_change(row)
-    self.cp.lateralTuning.torque.latAccelFactor *= 1.05
+    require_value(self.cp).lateralTuning.torque.latAccelFactor *= 1.05
     self.assertFalse(self.owner.apply(request))
     self.cp = interfaces[HYUNDAI.HYUNDAI_IONIQ_6].get_non_essential_params(HYUNDAI.HYUNDAI_IONIQ_6)
     row = self.require_row()
@@ -248,6 +251,7 @@ class TestControllerFeature(unittest.TestCase):
         row = self.require_row()
         self.assertFalse(row.available)
         self.assertEqual(row.value, 'Invalid saved controller choice')
+        assert self.cp is not None
         self.assertFalse(self.owner.apply(FeatureSettingsRequest(DOCUMENT_KEY, raw, 'Stock Controller',
                                                                  vehicle_fingerprint=str(self.cp.carFingerprint),
                                                                  capability=row.capability)))

@@ -52,7 +52,7 @@ def reference_models_page(scene: str) -> FeatureSettingsState:
           "activeSmallModel": "rdf4", "activeBigModel": "", "randomizer": False, "summary": {"installed": 2, "total": 101},
           "capabilities": dict.fromkeys(("select", "download", "downloadAll", "cancel", "refresh", "favorites", "delete",
                                           "randomizer", "exclusions"), True),
-          "models": [model("cheddar", "Cheddar", installed=True, selectable=True, builtin=True),
+          "models": [model("ch3", "Crumbly Cheddar", installed=True, selectable=True, builtin=True),
                      model("wd40", "WD40", installed=True, selectable=True, userFavorite=True, communityFavorite=True),
                      model("tr16", "TR16 👀📡"), model("cinque", "Cinque Terre", requiresGpu=True)]}
   page = {"settings_models": "models", "settings_models_catalog": "models:catalog", "settings_models_pick": "models:pick:small"}[scene]
@@ -122,7 +122,7 @@ def reference_feature_scene(scene: str) -> tuple[Destination, str, FeatureSettin
   elif scene == "settings_pip":
     rows = (boolean("pip:enabled", "On"), boolean("pip:blinker", "Off"), number, reset,
             FeatureRow("", "Camera availability", "No fresh cabin frame", reason="Check the live crop preview while parked"))
-    destination, field, page, title = Destination.APPEARANCE, "appearance", "pip", "Blind Spot Camera & Preview"
+    destination, field, page, title = Destination.APPEARANCE, "appearance", "pip", "Adj Spot Camera & Preview"
   else:
     rows = (boolean("enabled_off", "Off"), boolean("enabled_on", "On"),
             boolean("disabled_off", "Off", available=False), boolean("disabled_on", "On", available=False),
