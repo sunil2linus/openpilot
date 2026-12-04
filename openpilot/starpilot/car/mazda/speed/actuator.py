@@ -5,7 +5,9 @@ cruise buttons (CRZ_BTNS SET+/SET-), and tells the planner which set speed chang
 It never decides WHY: the planner (planner.py) gives a command (a set speed in dash units, or None) and the actuator
 only presses toward it. Rules kept from the old fork's controller (curve_slowdown.py, drives 31-6f):
 
-  * Taps: one frame per press, at least BUTTON_GAP apart, counter pattern COUNTER_OFFSETS (sunnypilot ICBM). One
+  * Taps: one frame per press, at least BUTTON_GAP apart, phase-locked to the wheel's own CRZ_BTNS frames (sent right
+    after a new wheel frame so our 0x09D never collides with the wheel's 10 Hz TX, falling back after
+    HOLD_FALLBACK_FRAMES), counter pattern COUNTER_OFFSETS (sunnypilot ICBM). One
     unconfirmed press at a time; a press stays "in flight" for its landing window (from the learned answer time) and
     the next one only goes if the set speed would still be on the right side of the command if every press in
     flight still lands. Never a press in the opposite direction while one is in flight.
@@ -522,6 +524,8 @@ class Actuator:
       self.last_send = self.frame
       out.button, out.counter = direction, i.wheel_counter
       return out
+    if i.wheel_counter >= 0 and not self.new_wheel and self.frame - self.wheel_frame < HOLD_FALLBACK_FRAMES:
+      return out                           # phase-lock taps right after a new wheel CRZ_BTNS frame (avoid 0x09D collision)
     offset = COUNTER_OFFSETS[self.tap_slot % len(COUNTER_OFFSETS)]
     self.tap_slot += 1
     if offset is None:

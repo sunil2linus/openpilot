@@ -233,3 +233,54 @@ def test_profile_latencies_start_the_window():
   p.set_latencies([10, 11, 12])
   act = A.Actuator(latencies=p.latencies)
   assert act.latency == 11 and act.window() == max(A.frames(A.MIN_IN_FLIGHT), 44)
+
+
+def test_taps_phase_lock_to_wheel_frames_even_across_skip_and_drift():
+  # Every tap fires strictly on a fresh wheel CRZ_BTNS counter advance (even after the skipped 4th COUNTER_OFFSETS
+  # slot and when the 10 Hz wheel clock drifts slightly relative to 100 Hz card frames) so 0x09D never collides.
+  act, car = A.Actuator(), Mrcc(36, latency=5, v_mph=34)
+  wheel_ticks = set()
+  ctr = 0
+  # Drifting ~10.3-frame wheel period (alternating 10 and 11 frames) starting off-phase at frame 3
+  next_tick = 3
+  drift = 0
+  for _ in range(1500):
+    car.tick()
+    if car.frame == next_tick:
+      ctr = (ctr + 1) % 16
+      wheel_ticks.add(car.frame)
+      next_tick += 10 + (drift % 2)
+      drift += 1
+    out = act.update(A.ActInputs(cruise_enabled=True, set_speed=car.set, v_ego=car.v,
+                                 wheel_counter=ctr, command=43 * MPH))
+    if out.button is not None:
+      car.receive(out.button, out.counter)
+  assert round(car.set_units) == 43
+  taps = sends(car, A.SET_PLUS)
+  assert len(taps) == 7
+  assert all(f in wheel_ticks for f, _, _ in taps)
+  frames = [f for f, _, _ in taps]
+  assert all(b - a >= A.BUTTON_GAP for a, b in zip(frames, frames[1:], strict=False))
+
+
+def test_taps_fall_back_when_wheel_counter_stalls_or_is_unknown():
+  # Wheel counter advances once then stalls: holds off for HOLD_FALLBACK_FRAMES, then sends anyway (no deadlock)
+  act, car = A.Actuator(), Mrcc(45, latency=5)
+  for _ in range(A.frames(A.CRUISE_SETTLE) + 5):
+    car.tick()
+    act.update(A.ActInputs(cruise_enabled=True, set_speed=car.set, v_ego=car.v, wheel_counter=6, command=45 * MPH))
+  car.tick()
+  act.update(A.ActInputs(cruise_enabled=True, set_speed=car.set, v_ego=car.v, wheel_counter=7, command=45 * MPH))
+  sent_frames = []
+  for k in range(1, 200):
+    car.tick()
+    out = act.update(A.ActInputs(cruise_enabled=True, set_speed=car.set, v_ego=car.v, wheel_counter=7, command=43 * MPH))
+    if out.button is not None:
+      sent_frames.append(k)
+      car.receive(out.button, out.counter)
+  assert round(car.set_units) == 43 and len(sent_frames) == 2
+  assert sent_frames[0] == A.HOLD_FALLBACK_FRAMES
+  # Unknown wheel counter (-1): sends without waiting for a wheel frame
+  act2, car2 = A.Actuator(), Mrcc(45, latency=5)
+  run(act2, car2, 300, command=43, wheel_counter=-1)
+  assert round(car2.set_units) == 43 and len(sends(car2, A.SET_MINUS)) == 2
