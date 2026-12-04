@@ -28,7 +28,7 @@ def leave_caller_priority():
     pass
   try:
     os.nice(10)
-  except OSError:
+  except (AttributeError, OSError):
     pass
 
 

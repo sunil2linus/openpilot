@@ -121,3 +121,68 @@ def test_caller_reads_the_dashboard_stop_sign_and_the_camera_bits():
   ocs.cam_lkas, ocs.cam_laneinfo, ocs.dashboard_stop_sign = None, None, None
   d = ctl.inputs(card, cs, cc, [])
   assert d["stop_sign_raw"] is None and d["cam_err"] is False and d["lane_lines"] is None
+
+
+def test_route_is_cached_across_tags(tmp_path):
+  calls = []
+  def get(key):
+    calls.append(key)
+    return b"0000004a--1a2b3c4d5e" if key == "CurrentRoute" else None
+  log = EventLog(directory=str(tmp_path), name="events-20261204-000000.jsonl", background=False)
+  src = Sources()
+  src.bookmark_at = {1, 2, 3}
+  ctl = SpeedControl(None, C.Config(enabled=True, stops="test"), NS(get=get), False, log=log, sources=src)
+  for k in range(3):
+    d = {"cruise_enabled": True, "main_on": True, "set_speed": 20.0, "v_ego": 20.0, "gas": False, "brake": False,
+         "standstill": False, "set_plus": False, "set_minus": False, "resume": False, "cancel": False,
+         "wheel_counter": k % 16, "other_button": False, "engaged": True, "lkas_blocked": False,
+         "blinker": False, "radar_lead": False, "_t": 1000.0 + k * 0.01}
+    ctl.step(d, now=1000.0 + k * 0.01)
+  log.flush()
+  tags = [r for r in (json.loads(x) for x in open(log.path)) if r["kind"] == "tag"]
+  assert [t["route"] for t in tags] == ["0000004a--1a2b3c4d5e"] * 3
+  assert calls == ["CurrentRoute"]
+
+
+def test_background_route_fetch_never_blocks_tag_thread(tmp_path, monkeypatch):
+  import threading
+  import time
+  import openpilot.starpilot.car.mazda.speed.caller as caller_mod
+
+  monkeypatch.setattr(caller_mod, "ROUTE_RETRY_S", 0.01)
+  monkeypatch.setattr(caller_mod, "ROUTE_RETRIES", 10)
+  main_tid = threading.get_ident()
+  caller_tids = []
+  attempts = 0
+  ready = threading.Event()
+
+  def get(key):
+    nonlocal attempts
+    caller_tids.append(threading.get_ident())
+    attempts += 1
+    if attempts < 2:
+      return None
+    ready.set()
+    return b"0000004b--feedface00" if key == "CurrentRoute" else None
+
+  log = EventLog(directory=str(tmp_path), name="events-20261204-000001.jsonl", background=True)
+  try:
+    src = Sources()
+    src.bookmark_at = {1, 2}
+    ctl = SpeedControl(None, C.Config(enabled=True, stops="test"), NS(get=get), False, log=log, sources=src)
+    d = {"cruise_enabled": True, "main_on": True, "set_speed": 20.0, "v_ego": 20.0, "gas": False, "brake": False,
+         "standstill": False, "set_plus": False, "set_minus": False, "resume": False, "cancel": False,
+         "wheel_counter": 0, "other_button": False, "engaged": True, "lkas_blocked": False,
+         "blinker": False, "radar_lead": False, "_t": 1000.0}
+    ctl.step(d, now=1000.0)
+    assert ready.wait(timeout=2.0)
+    deadline = time.monotonic() + 2.0
+    while not ctl._route_name and time.monotonic() < deadline:
+      time.sleep(0.005)
+    ctl.step(dict(d, _t=1000.01), now=1000.01)
+  finally:
+    log.close()
+  assert main_tid not in caller_tids
+  assert ctl._route_name == "0000004b--feedface00"
+  tags = [r for r in (json.loads(x) for x in open(log.path)) if r["kind"] == "tag"]
+  assert len(tags) == 2 and tags[1]["route"] == "0000004b--feedface00"

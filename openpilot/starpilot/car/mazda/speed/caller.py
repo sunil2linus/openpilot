@@ -17,6 +17,7 @@ Stage 3: the gas auto-resume (auto_resume.py, only with `auto_resume` on AND its
 opendbc/car/mazda/speed_flags.py): its logic runs every frame next to the planner; its RES goes out through the same
 actuator (its RES path for the cruise off) and the same frame builder, never through a second sender.
 """
+import threading
 import time
 from collections import deque
 
@@ -28,6 +29,8 @@ CRZ_BTNS = 0x09D
 PLAN_LOG_GAP = 0.2            # s: a changed plan is logged at most this often
 GPS_LOG_STALE = 5.0           # s: an older map view is logged as "stale" (mazda_mapviewd stopped writing)
 TAG_PRESSES = 10.0            # s of our own button presses in a tag's snapshot
+ROUTE_RETRY_S = 1.0           # s between background CurrentRoute retries while loggerd starts
+ROUTE_RETRIES = 30            # max background attempts (CurrentRoute is written once per drive by loggerd)
 
 
 def _cancel_frame(f):
@@ -77,6 +80,8 @@ class SpeedControl:
       from openpilot.starpilot.car.mazda.speed.auto_resume import ViewRoad
       self.ar_road = ViewRoad()
     self.params = params
+    self._route_name = ""
+    self._route_bg = bool(log is not None and getattr(log, "background", False))
     self.notices = notices           # notices.Notices (only with notices on), else None
     self.t0 = None                   # monotonic s of the first frame
     self.presses = deque(maxlen=64)  # (monotonic s, button) of our own presses, for the tag snapshot
@@ -104,6 +109,8 @@ class SpeedControl:
       profile.note_drive()
     self._log("start", config=C.encode(cfg).decode(), metric=self.metric,
               profile=profile.summary() if profile is not None else None)
+    if self._route_bg and self.params is not None:
+      self._start_route_fetch()
 
   def _log(self, kind, **kw):
     if self.log is not None:
@@ -251,13 +258,34 @@ class SpeedControl:
                 trust=i.gps_trust, set_allowed=i.set_allowed, engageable=i.engageable)
     return button is not None
 
-  def _route(self):
-    """The route name 7.0's loggerd keeps in CurrentRoute (no position), or ""."""
+  def _read_route(self):
+    """Read CurrentRoute from Params (disk I/O); never raises."""
     try:
       raw = self.params.get("CurrentRoute") if self.params is not None else None
       return raw.decode() if isinstance(raw, bytes) else str(raw or "")
     except Exception:
       return ""
+
+  def _start_route_fetch(self):
+    """Fetch CurrentRoute once off card's RT thread (loggerd clears it on onroad transition and writes it once)."""
+    def run():
+      from openpilot.starpilot.car.mazda.speed.events import leave_caller_priority
+      leave_caller_priority()
+      for i in range(ROUTE_RETRIES):
+        name = self._read_route()
+        if name:
+          self._route_name = name
+          return
+        if i + 1 < ROUTE_RETRIES:
+          time.sleep(ROUTE_RETRY_S)
+    threading.Thread(target=run, daemon=True).start()
+
+  def _route(self):
+    """The cached route name 7.0's loggerd keeps in CurrentRoute (no position), or "".
+    Never performs disk I/O on card's 100 Hz thread when background logging is active."""
+    if not self._route_name and not self._route_bg:
+      self._route_name = self._read_route()
+    return self._route_name
 
   def _tag(self, now, d, ctx, plan, states):
     """One "tag" line: what the speed control saw and did when he pressed the Bookmark button. Never a position."""
