@@ -13,7 +13,7 @@ from openpilot.cereal import log
 from opendbc.car.structs import car
 
 from openpilot.common.params import Params
-from openpilot.common.realtime import config_realtime_process, drop_realtime, Priority, Ratekeeper
+from openpilot.common.realtime import config_realtime_process, Priority, Ratekeeper
 from openpilot.common.swaglog import cloudlog, ForwardingHandler
 
 from opendbc.car import DT_CTRL, structs
@@ -2001,25 +2001,6 @@ class Car:
         self.switchback_settings_owner = worker.view
 
   def params_thread(self, evt):
-    if not REPLAY:
-      # Drop card's SCHED_FIFO RT priority and move off Core 4 so 10 Hz / 1 Hz /data/params
-      # reads never compete with card's 100 Hz RT loop or its 95% kernel RT-throttle budget.
-      try:
-        drop_realtime()
-      except (AttributeError, OSError, PermissionError):
-        pass
-      try:
-        cores = os.sched_getaffinity(0)
-        if len(cores) == 1:
-          little = [c for c in (0, 1, 2, 3) if c not in cores and c < (os.cpu_count() or 1)]
-          if little:
-            os.sched_setaffinity(0, little)
-      except (AttributeError, OSError):
-        pass
-      try:
-        os.nice(10)
-      except (AttributeError, OSError):
-        pass
     next_cruise_read = 0.0
     while not evt.is_set():
       settings_worker = getattr(self, 'conditional_settings_worker', None)
@@ -2047,7 +2028,7 @@ class Car:
         if pitch_input is not None:
           self.CI.CC.long_pitch = pitch_input.update(time.monotonic_ns())
         next_cruise_read = now + 1.0
-      time.sleep(0.1)
+      time.sleep(0.5)
 
   def card_thread(self):
     self.configure_conditional_settings_worker()

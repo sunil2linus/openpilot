@@ -25,6 +25,8 @@ OPTIONAL_BITS = int(MazdaSafetyFlags.AUTO_RESUME | MazdaSafetyFlags.TI_STEER_700
 UNMARKED_BASE = int(MazdaSafetyFlags.TORQUE_INTERCEPTOR)
 MARKED_BASE = int(MazdaSafetyFlags.TORQUE_INTERCEPTOR | MazdaSafetyFlags.TI_AOL)
 ADDITION = int(MazdaSafetyFlags.TI_AOL)
+_MANUAL_TRANSMISSION = structs.CarParams.TransmissionType.manual
+_MAZDA_SAFETY_MODEL = structs.CarParams.SafetyModel.mazda
 
 
 def param_qualified(param: int, alternative_experience: int, *, marked_only: bool = False) -> bool:
@@ -43,11 +45,17 @@ def qualified(cp, *, marked_only=False):
   # The fingerprint may be fixed (the owner's car is chosen in settings): every TI_CARS platform is Gen1 with the same
   # DBC and the same panda safety, and the panda reads every AOL condition from CAN itself.
   try:
-    return bool(cp.brand == "mazda" and cp.carFingerprint in TI_CARS and int(cp.flags) == TI_FLAGS and
-                not cp.passive and not cp.notCar and not cp.dashcamOnly and
-                cp.transmissionType != structs.CarParams.TransmissionType.manual and
-                cp.pcmCruise and not cp.openpilotLongitudinalControl and len(cp.safetyConfigs) == 1 and
-                cp.safetyConfigs[0].safetyModel == structs.CarParams.SafetyModel.mazda and
-                param_qualified(int(cp.safetyConfigs[0].safetyParam), int(cp.alternativeExperience), marked_only=marked_only))
+    if cp.brand != "mazda" or cp.carFingerprint not in TI_CARS or int(cp.flags) != TI_FLAGS:
+      return False
+    if cp.passive or cp.notCar or cp.dashcamOnly or not cp.pcmCruise or cp.openpilotLongitudinalControl:
+      return False
+    if cp.transmissionType == _MANUAL_TRANSMISSION:
+      return False
+    cfgs = cp.safetyConfigs
+    if len(cfgs) != 1:
+      return False
+    cfg = cfgs[0]
+    return bool(cfg.safetyModel == _MAZDA_SAFETY_MODEL and
+                param_qualified(int(cfg.safetyParam), int(cp.alternativeExperience), marked_only=marked_only))
   except (AttributeError, TypeError, ValueError, IndexError, OverflowError):
     return False

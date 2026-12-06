@@ -126,13 +126,19 @@ class AolProcessFaultContext:
             0 < stamp <= now_ns and now_ns - stamp <= PROCESS_FAULT_MAX_AGE_NS):
       self.history.clear()
       return
+    if self.history:
+      last_stamp = self.history[-1][0]
+      if stamp == last_stamp:
+        return
+      if stamp < last_stamp:
+        self.history.clear()
+        return
     processes = sm['managerState'].processes
     ui_requested = any(p.name == 'ui' and p.shouldBeRunning for p in processes)
-    if not ui_requested or (self.history and stamp < self.history[-1][0]):
+    if not ui_requested:
       self.history.clear()
       return
-    if not self.history or stamp > self.history[-1][0]:
-      self.history.append((stamp, frozenset(driving_process_failures(processes))))
+    self.history.append((stamp, frozenset(driving_process_failures(processes))))
 
   def temporary_ui_failure(self, event_ns: int, now_ns: int) -> bool:
     if not self.history or not 0 < event_ns <= now_ns:
