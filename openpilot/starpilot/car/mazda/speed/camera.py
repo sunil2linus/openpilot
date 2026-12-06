@@ -62,10 +62,11 @@ def model_path(model, warn=None):
   n = min(len(xs), len(rz), len(vx))
   if n < 2:
     return None
-  ks = [rz[k] / max(vx[k], 1.0) for k in range(n)]
-  if not all(math.isfinite(v) for v in xs[:n] + ks):
+  xs = xs[:n]
+  ks = [rz[k] / (vx[k] if vx[k] > 1.0 else 1.0) for k in range(n)]
+  if not (math.isfinite(sum(xs)) and math.isfinite(sum(ks))):
     return None
-  return xs[:n], ks
+  return xs, ks
 
 
 def path_curvature(path, d0, d1):

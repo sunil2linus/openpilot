@@ -31,14 +31,18 @@ SLC_STALE = 0.5               # s: an older slcState is no limit reading
 def model_path_y(model, warn=None):
   """(xs, ys) of the model's path (y right positive), or None."""
   try:
-    xs, ys = list(model.position.x), list(model.position.y)
+    pos = model.position
+    xs, ys = list(pos.x), list(pos.y)
   except AttributeError as e:
     schema_miss(warn, "modelV2.position", e)
     return None
   n = min(len(xs), len(ys))
-  if n < 2 or not all(math.isfinite(v) for v in xs[:n] + ys[:n]):
+  if n < 2:
     return None
-  return xs[:n], ys[:n]
+  xs, ys = xs[:n], ys[:n]
+  if not (math.isfinite(sum(xs)) and math.isfinite(sum(ys))):
+    return None
+  return xs, ys
 
 
 def model_end_speed(model, warn=None):

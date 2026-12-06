@@ -13,7 +13,7 @@ from openpilot.cereal import log
 from opendbc.car.structs import car
 
 from openpilot.common.params import Params
-from openpilot.common.realtime import config_realtime_process, Priority, Ratekeeper
+from openpilot.common.realtime import config_realtime_process, drop_realtime, Priority, Ratekeeper
 from openpilot.common.swaglog import cloudlog, ForwardingHandler
 
 from opendbc.car import DT_CTRL, structs
@@ -50,6 +50,8 @@ from openpilot.starpilot.car.ford.aol import (brake_pause_active as ford_brake_p
                                                qualification_cycle as ford_qualification_cycle,
                                                qualified as qualified_ford_aol)
 from openpilot.starpilot.car.subaru import aol as subaru_aol
+from openpilot.starpilot.car.mazda.dashboard import compose as mazda_dashboard_compose
+from openpilot.starpilot.car.mazda.speed.caller import update as update_mazda_speed
 from openpilot.starpilot.aol.card_native import aol_configuration
 from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS, current_axis, current_native
 from openpilot.starpilot.aol.vehicle import create_intent as create_aol_intent, native_latch_rejected, policy_for as aol_policy_for
@@ -1165,8 +1167,7 @@ class Car:
       except Exception:
         self.learning_feedback_publication = None
     if self.CP.brand == 'mazda':
-      from openpilot.starpilot.car.mazda.dashboard import compose
-      companion = compose(self.CP, self.CI.CS, CS, companion, car_state_stamp=int(cs_send.logMonoTime))
+      companion = mazda_dashboard_compose(self.CP, self.CI.CS, CS, companion, car_state_stamp=int(cs_send.logMonoTime))
     elif self.CP.brand == 'hyundai':
       from openpilot.starpilot.car.hyundai.dashboard import compose as hyundai_compose
       companion = hyundai_compose(self.CP, self.CI.CS, CS, companion, car_state_stamp=int(cs_send.logMonoTime))
@@ -1916,7 +1917,6 @@ class Car:
         CC = suppressed.as_reader()
       self.last_actuators_output, can_sends = self.CI.apply(CC, now_nanos)
       if self.CP.brand == "mazda":
-        from openpilot.starpilot.car.mazda.speed.caller import update as update_mazda_speed
         can_sends = update_mazda_speed(self, CS, CC, can_sends, now_nanos)
       self.publish_sendcan(can_sends, valid=CS.canValid)
       if learning_snapshot is not None and self.learning_send_committed_mono_ns:
@@ -2001,6 +2001,25 @@ class Car:
         self.switchback_settings_owner = worker.view
 
   def params_thread(self, evt):
+    if not REPLAY:
+      # Drop card's SCHED_FIFO RT priority and move off Core 4 so 10 Hz / 1 Hz /data/params
+      # reads never compete with card's 100 Hz RT loop or its 95% kernel RT-throttle budget.
+      try:
+        drop_realtime()
+      except (AttributeError, OSError, PermissionError):
+        pass
+      try:
+        cores = os.sched_getaffinity(0)
+        if len(cores) == 1:
+          little = [c for c in (0, 1, 2, 3) if c not in cores and c < (os.cpu_count() or 1)]
+          if little:
+            os.sched_setaffinity(0, little)
+      except (AttributeError, OSError):
+        pass
+      try:
+        os.nice(10)
+      except (AttributeError, OSError):
+        pass
     next_cruise_read = 0.0
     while not evt.is_set():
       settings_worker = getattr(self, 'conditional_settings_worker', None)

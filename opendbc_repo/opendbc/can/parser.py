@@ -105,10 +105,9 @@ class VLDict(dict):
     super().__init__()
     self.parser = parser
 
-  def __getitem__(self, key):
-    if key not in self:
-      self.parser._add_message(key)
-    return super().__getitem__(key)
+  def __missing__(self, key):
+    self.parser._add_message(key)
+    return dict.__getitem__(self, key)
 
 
 class CANParser:
@@ -129,6 +128,8 @@ class CANParser:
     self.vl_all: dict[int | str, dict[str, list[float]]] = {}
     self.ts_nanos: dict[int | str, dict[str, int]] = {}
     self.addresses: set[int] = set()
+    self._vl_all_dicts: list[dict[str, list[float]]] = []
+    self._sig_names: dict[int, tuple[str, ...]] = {}
     self.message_states: dict[int, MessageState] = {}
 
     for name_or_addr, freq in messages:
@@ -167,8 +168,10 @@ class CANParser:
     signals_dict = {s: 0.0 for s in signal_names}
     dict.__setitem__(self.vl, msg.address, signals_dict)
     dict.__setitem__(self.vl, msg.name, signals_dict)
-    self.vl_all[msg.address] = defaultdict(list)
-    self.vl_all[msg.name] = self.vl_all[msg.address]
+    vl_all_addr: dict[str, list[float]] = defaultdict(list)
+    self.vl_all[msg.address] = vl_all_addr
+    self.vl_all[msg.name] = vl_all_addr
+    self._vl_all_dicts.append(vl_all_addr)
     self.ts_nanos[msg.address] = {s: 0 for s in signal_names}
     self.ts_nanos[msg.name] = self.ts_nanos[msg.address]
 
@@ -187,6 +190,7 @@ class CANParser:
     state.timeout_threshold = (1_000_000_000 / freq) * 10
 
     self.message_states[msg.address] = state
+    self._sig_names[msg.address] = tuple(signal_names)
 
   @property
   def bus_timeout(self) -> bool:
@@ -224,33 +228,44 @@ class CANParser:
     if strings and not isinstance(strings[0], list | tuple):
       strings = [strings]
 
-    for addr in self.addresses:
-      for values in self.vl_all[addr].values():
-        values.clear()
+    for d in self._vl_all_dicts:
+      if d:
+        for values in d.values():
+          if values:
+            values.clear()
 
+    vl_all = self.vl_all
+    bus = self.bus
+    msg_states_get = self.message_states.get
+    vl = self.vl
+    ts_nanos = self.ts_nanos
+    sig_names_map = self._sig_names
     updated_addrs: set[int] = set()
     for entry in strings:
       t = entry[0]
       frames = entry[1]
       bus_empty = True
       for address, dat, src in frames:
-        if src != self.bus:
+        if src != bus:
           continue
         bus_empty = False
-        state = self.message_states.get(address)
+        state = msg_states_get(address)
         if state is None or len(dat) > 64:
           continue
         if state.parse(t, dat):
           updated_addrs.add(address)
 
-          vl_addr = self.vl[address]
-          vl_all_addr = self.vl_all[address]
-          ts_addr = self.ts_nanos[address]
+          vl_addr = vl[address]
+          vl_all_addr = vl_all[address]
+          ts_addr = ts_nanos[address]
+          vals = state.vals
+          all_vals = state.all_vals
+          ts_last = state.timestamps[-1]
 
-          for i, sig in enumerate(state.signals):
-            vl_addr[sig.name] = state.vals[i]
-            vl_all_addr[sig.name] = state.all_vals[i]
-            ts_addr[sig.name] = state.timestamps[-1]
+          for i, name in enumerate(sig_names_map[address]):
+            vl_addr[name] = vals[i]
+            vl_all_addr[name] = all_vals[i]
+            ts_addr[name] = ts_last
 
       if not bus_empty:
         self.last_nonempty_nanos = t

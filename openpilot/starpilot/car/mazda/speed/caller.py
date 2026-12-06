@@ -76,9 +76,14 @@ class SpeedControl:
     self.ar_road = None
     self.ar_key = None
     self.ar_key_t = 0.0
+    self._ar_helpers = None
+    self._wheelbase = float(getattr(CP, "wheelbase", 0.0) or 2.7)
+    self._steer_ratio = float(getattr(CP, "steerRatio", 0.0) or 15.5)
     if auto_resume is not None:
-      from openpilot.starpilot.car.mazda.speed.auto_resume import ViewRoad
+      from openpilot.starpilot.car.mazda.speed.actuator import frames
+      from openpilot.starpilot.car.mazda.speed.auto_resume import ARMED, BUSY_AFTER, SENDING, STATE_NAMES, ViewRoad, inputs_from
       self.ar_road = ViewRoad()
+      self._ar_helpers = (frames(BUSY_AFTER), ARMED, SENDING, STATE_NAMES, inputs_from)
     self.params = params
     self._route_name = ""
     self._route_bg = bool(log is not None and getattr(log, "background", False))
@@ -136,21 +141,36 @@ class SpeedControl:
   def inputs(self, card, CS, CC, can_sends):
     ocs = card.CI.CS      # (carstate's own Python attributes: CAN reads, not cereal fields)
     f = self._cs
-    other = bool(CC.cruiseControl.cancel or CC.cruiseControl.resume or
-                 any(f[0] == CRZ_BTNS for f in can_sends))
-    return {"cruise_enabled": bool(CS.cruiseState.enabled), "main_on": bool(CS.cruiseState.available),
-                "set_speed": float(CS.cruiseState.speed), "v_ego": float(CS.vEgo), "gas": bool(CS.gasPressed),
-                "brake": bool(CS.brakePressed), "standstill": bool(CS.standstill or CS.cruiseState.standstill),
+    cs_crz = CS.cruiseState
+    cc_crz = CC.cruiseControl
+    op_cancel = bool(cc_crz.cancel)
+    op_resume = bool(cc_crz.resume)
+    other = bool(op_cancel or op_resume or any(frame[0] == CRZ_BTNS for frame in can_sends))
+    left_b = bool(f(CS, "leftBlinker", False))
+    right_b = bool(f(CS, "rightBlinker", False))
+    cam_err, lane_lines = False, None
+    try:
+      cam, info = getattr(ocs, "cam_lkas", None), getattr(ocs, "cam_laneinfo", None)
+      if cam is not None:
+        cam_err = (cam.get("ERR_BIT_1") == 1 or cam.get("ERR_BIT_2") == 1)
+      if info is not None:
+        ll = info.get("LANE_LINES")
+        if ll is not None:
+          lane_lines = int(ll)
+    except (AttributeError, TypeError, ValueError):
+      pass
+    return {"cruise_enabled": bool(cs_crz.enabled), "main_on": bool(cs_crz.available),
+                "set_speed": float(cs_crz.speed), "v_ego": float(CS.vEgo), "gas": bool(CS.gasPressed),
+                "brake": bool(CS.brakePressed), "standstill": bool(CS.standstill or cs_crz.standstill),
                 "set_plus": bool(ocs.crz_set_plus), "set_minus": bool(ocs.crz_set_minus), "resume": bool(ocs.crz_resume),
                 "cancel": bool(ocs.crz_cancel), "wheel_counter": int(ocs.crz_btns_counter), "other_button": other,
                 "engaged": bool(CC.enabled), "lkas_blocked": bool(getattr(ocs, "lkas_blocked", False)),
-                "blinker": bool(f(CS, "leftBlinker", False) or f(CS, "rightBlinker", False)),
-                "left_blinker": bool(f(CS, "leftBlinker", False)), "right_blinker": bool(f(CS, "rightBlinker", False)),
+                "blinker": left_b or right_b, "left_blinker": left_b, "right_blinker": right_b,
                 "radar_lead": bool(getattr(ocs, "radar_has_lead", False)),
                 "lat_active": bool(CC.latActive), "torque": float(CC.actuators.torque),
                 "steer_alert": str(CC.hudControl.visualAlert).endswith("steerRequired"),
                 "angle": float(CS.steeringAngleDeg), "steering_pressed": bool(CS.steeringPressed),
-                "stop_sign_raw": getattr(ocs, "dashboard_stop_sign", None), **self._camera(ocs),
+                "stop_sign_raw": getattr(ocs, "dashboard_stop_sign", None), "cam_err": cam_err, "lane_lines": lane_lines,
                 # (Stage 3) the gas auto-resume's inputs
                 "steer_rate": float(f(CS, "steeringRateDeg", 0.0) or 0.0), "gear_drive": _gear_drive(f(CS, "gearShifter", None)),
                 "door_open": bool(f(CS, "doorOpen", False)),
@@ -158,8 +178,8 @@ class SpeedControl:
                 "can_valid": bool(f(CS, "canValid", False)),
                 "set_allowed": bool(getattr(ocs, "crz_set_allowed", False)),
                 "not_allowed": bool(getattr(ocs, "crz_not_allowed", False)),
-                "op_cancel": bool(CC.cruiseControl.cancel), "op_resume": bool(CC.cruiseControl.resume),
-                "cancel_sent": any(_cancel_frame(f) for f in can_sends)}
+                "op_cancel": op_cancel, "op_resume": op_resume,
+                "cancel_sent": any(_cancel_frame(frame) for frame in can_sends)}
 
   @staticmethod
   def _camera(ocs):
@@ -214,22 +234,27 @@ class SpeedControl:
       self._log("act", event=e)
     if act.button is not None:
       self.presses.append((round(now, 2), act.button))
-    states = {getattr(c, "__class__", type(c)).__name__: getattr(c, "last", None) for c in self.contributors
-              if not isinstance(getattr(c, "last", None), tuple) or getattr(c, "last", (None,))[0] not in (None, "idle", "watch")}
-    key = (plan.reason, None if plan.command is None else round(plan.command, 1), plan.dry_reason,
-           None if plan.dry_command is None else round(plan.dry_command, 1),
-           None if plan.dry_anchor is None else round(plan.dry_anchor, 1), self.planner.owner,
-           tuple(sorted((k, str(v[0]) if isinstance(v, tuple) else "") for k, v in states.items() if k != "CurvePlan")))
-    if key != self.last_plan and now - self.last_plan_t >= PLAN_LOG_GAP:
-      self.last_plan, self.last_plan_t = key, now
-      self._log("plan", reason=plan.reason, command=plan.command, target=plan.target, anchor=self.planner.anchor,
-                owner=self.planner.owner, set=d["set_speed"], v=round(d["v_ego"], 2), test_reason=plan.dry_reason,
-                test_command=plan.dry_command, test_anchor=plan.dry_anchor, test_anchor_kind=plan.dry_anchor_kind,
-                states={k: _plain(v) for k, v in states.items() if k != "CurvePlan"})
+    need_plan = (now - self.last_plan_t >= PLAN_LOG_GAP)
+    want_tag = bool(ctx.get("bookmark"))
+    states = None
+    if need_plan or want_tag:
+      states = {getattr(c, "__class__", type(c)).__name__: getattr(c, "last", None) for c in self.contributors
+                if not isinstance(getattr(c, "last", None), tuple) or getattr(c, "last", (None,))[0] not in (None, "idle", "watch")}
+    if need_plan:
+      key = (plan.reason, None if plan.command is None else round(plan.command, 1), plan.dry_reason,
+             None if plan.dry_command is None else round(plan.dry_command, 1),
+             None if plan.dry_anchor is None else round(plan.dry_anchor, 1), self.planner.owner,
+             tuple(sorted((k, str(v[0]) if isinstance(v, tuple) else "") for k, v in states.items() if k != "CurvePlan")))
+      if key != self.last_plan:
+        self.last_plan, self.last_plan_t = key, now
+        self._log("plan", reason=plan.reason, command=plan.command, target=plan.target, anchor=self.planner.anchor,
+                  owner=self.planner.owner, set=d["set_speed"], v=round(d["v_ego"], 2), test_reason=plan.dry_reason,
+                  test_command=plan.dry_command, test_anchor=plan.dry_anchor, test_anchor_kind=plan.dry_anchor_kind,
+                  states={k: _plain(v) for k, v in states.items() if k != "CurvePlan"})
     if self.notices is not None:
       self.notices.update(now, d, ctx, plan, self.contributors, self.planner.changes,
                           want_view=bool(self.sources is not None and getattr(self.sources, "want_view", False)))
-    if ctx.get("bookmark"):
+    if want_tag:
       self._tag(now, d, ctx, plan, states)
     self._learn(d["cruise_enabled"])
     return (act.button, act.counter) if act.button is not None else None
@@ -239,23 +264,24 @@ class SpeedControl:
     ar = self.auto_resume
     if ar is None:
       return False
-    from openpilot.starpilot.car.mazda.speed.actuator import frames
-    from openpilot.starpilot.car.mazda.speed.auto_resume import ARMED, BUSY_AFTER, SENDING, STATE_NAMES, inputs_from
+    busy_frames, ARMED, SENDING, STATE_NAMES, inputs_from = self._ar_helpers
     act = self.actuator
     # the actuator has a press going: a hold, or a SET+/SET- frame within BUSY_AFTER
-    busy = bool(act.hold is not None or act.frame - act.last_send < frames(BUSY_AFTER))
-    i = inputs_from(d, ctx, self.ar_road, wheelbase=float(getattr(self.CP, "wheelbase", 0.0) or 2.7),
-                    steer_ratio=float(getattr(self.CP, "steerRatio", 0.0) or 15.5), slowdown_busy=busy,
+    busy = bool(act.hold is not None or act.frame - act.last_send < busy_frames)
+    i = inputs_from(d, ctx, self.ar_road, wheelbase=self._wheelbase,
+                    steer_ratio=self._steer_ratio, slowdown_busy=busy,
                     is_metric=self.metric)
     button = ar.update(i)
-    for kind, data in ar.events:
-      self._log("auto_resume", event=kind, **data)
-    ar.events.clear()
-    key = (STATE_NAMES.get(ar.state, str(ar.state)), ar.wait_why if ar.state in (ARMED, SENDING) else "")
-    if key != self.ar_key and now - self.ar_key_t >= PLAN_LOG_GAP:
-      self.ar_key, self.ar_key_t = key, now
-      self._log("auto_resume_state", state=key[0], wait=key[1], map=bool(i.plan_alive), cls=i.road_class,
-                trust=i.gps_trust, set_allowed=i.set_allowed, engageable=i.engageable)
+    if ar.events:
+      for kind, data in ar.events:
+        self._log("auto_resume", event=kind, **data)
+      ar.events.clear()
+    if now - self.ar_key_t >= PLAN_LOG_GAP:
+      key = (STATE_NAMES.get(ar.state, str(ar.state)), ar.wait_why if ar.state in (ARMED, SENDING) else "")
+      if key != self.ar_key:
+        self.ar_key, self.ar_key_t = key, now
+        self._log("auto_resume_state", state=key[0], wait=key[1], map=bool(i.plan_alive), cls=i.road_class,
+                  trust=i.gps_trust, set_allowed=i.set_allowed, engageable=i.engageable)
     return button is not None
 
   def _read_route(self):

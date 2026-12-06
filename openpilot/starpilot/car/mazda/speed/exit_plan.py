@@ -142,11 +142,15 @@ def model_lanes(model, warn=None):
 
 
 def _near_y(line):
-  xs, ys = list(line.x), list(line.y)
-  vals = [y for x, y in zip(xs, ys, strict=False) if x <= LANE_NEAR_X]
-  if not vals or not all(math.isfinite(v) for v in vals):
+  s = 0.0
+  c = 0
+  for x, y in zip(line.x, line.y, strict=False):
+    if x <= LANE_NEAR_X:
+      s += y
+      c += 1
+  if c == 0 or not math.isfinite(s):
     return None
-  return sum(vals) / len(vals)
+  return s / c
 
 
 def path_y_at(path_y, x):
