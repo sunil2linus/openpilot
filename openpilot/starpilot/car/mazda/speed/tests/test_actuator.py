@@ -284,3 +284,56 @@ def test_taps_fall_back_when_wheel_counter_stalls_or_is_unknown():
   act2, car2 = A.Actuator(), Mrcc(45, latency=5)
   run(act2, car2, 300, command=43, wheel_counter=-1)
   assert round(car2.set_units) == 43 and len(sends(car2, A.SET_MINUS)) == 2
+
+
+def test_jump_eligible_set_plus_unblocks_low_set_after_stop_without_hold_or_driver_event():
+  # Route 00000016 case 1: set left at CAR_MIN_SET (~19 mph), car at 40 mph, planner wants 48 mph.
+  # Must send ONE jump-flagged SET+ tap (never a 5 mph hold), book the 19->40 jump as ours (never driver),
+  # and then reach 48 cleanly without overshooting.
+  act, car = A.Actuator(), Mrcc(19, latency=10, v_mph=40, jump=True)
+  car.set = A.CAR_MIN_SET
+  highest = [0]
+  outs = run(act, car, 2500, command=48, every=lambda f, d: highest.__setitem__(0, max(highest[0], car.set_units)))
+  assert round(car.set_units) == 48 and round(highest[0]) <= 48
+  assert not events(outs, "driver")
+  jump_taps = [e for e in events(outs, "tap") if e.get("jump")]
+  jump_ours = [e for e in events(outs, "ours") if e.get("jump")]
+  assert len(jump_taps) == 1 and len(jump_ours) == 1 and jump_ours[0]["direction"] == A.SET_PLUS
+  # The jump itself must not have started a hold (first press was the single jump tap, not a hold_start)
+  first_tap_f = jump_taps[0]["frame"]
+  assert not [e for e in events(outs, "hold_start") if e["frame"] <= first_tap_f + 20]
+
+
+def test_jump_eligible_set_plus_respects_margin_and_restore_one_step_ceiling():
+  # Car at 43 mph with command 43 (within JUMP_MARGIN=1 of command): refused so rounding/lag cannot overshoot 43
+  act, car = A.Actuator(), Mrcc(19, latency=10, v_mph=43, jump=True)
+  run(act, car, 300, command=43)
+  assert not sends(car, A.SET_PLUS)
+  # Car slows 1 mph to 42 mph (42 + JUMP_MARGIN <= 43): single jump tap 19->42, then 1 tap to 43, never >43
+  car.v = 42 * MPH
+  highest = [0]
+  outs = run(act, car, 1000, command=43, every=lambda f, d: highest.__setitem__(0, max(highest[0], car.set_units)))
+  assert round(car.set_units) == 43 and round(highest[0]) <= 43
+  assert not events(outs, "driver") and not events(outs, "hold_start")
+  # stops.py _restore() 1-step ceiling (command = cur + 1 = 20) while car is at 24 mph: never jumps past ceiling
+  act2, car2 = A.Actuator(), Mrcc(19, latency=10, v_mph=24, jump=True)
+  run(act2, car2, 300, command=20)
+  assert not sends(car2, A.SET_PLUS)
+
+
+def test_late_jump_landing_is_still_booked_as_ours():
+  # A jump-flagged SET+ tap that expires right before the jump lands is still claimed as ours (not driver/unexplained)
+  act, car = A.Actuator(), Mrcc(19, latency=500, v_mph=35, jump=True)
+  run(act, car, A.frames(A.CRUISE_SETTLE) + 5, command=None)
+  outs = run(act, car, 40, command=45)
+  assert any(e.get("jump") for e in events(outs, "tap"))
+  # Simulate expiry before the landing arrives by moving the inflight press to expired
+  assert act.inflight and act.inflight[0].may_jump
+  p = act.inflight.pop(0)
+  act.expired.append(p)
+  car.pending.clear()
+  car.set = 35 * MPH
+  outs2 = run(act, car, 5, command=45)
+  assert not events(outs2, "driver")
+  late_ours = [e for e in events(outs2, "ours") if e.get("late") and e.get("jump")]
+  assert len(late_ours) == 1 and late_ours[0]["direction"] == A.SET_PLUS

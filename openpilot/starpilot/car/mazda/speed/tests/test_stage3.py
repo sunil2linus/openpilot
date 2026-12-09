@@ -292,12 +292,16 @@ class Drive:
       if out:
         self.sent.append((self.frame, out[0], self.ocs.crz_btns_counter))
 
-  def brake_cancel(self):
+  def brake_cancel(self, full_stop=True):
     self.step(300, enabled=True, gas=False, brake=False)
     self.step(3, brake=True)
     self.step(1, enabled=False)
-    self.step(100)
-    self.step(1, brake=False)
+    if full_stop:
+      self.step(100, v=0.0)
+      self.step(1, brake=False, v=15 * MPH)
+    else:
+      self.step(100)
+      self.step(1, brake=False)
 
 
 def _ctr(frame):
@@ -364,3 +368,8 @@ def test_caller_not_without_the_panda_bit_or_with_openpilots_cancel(tmp_path, mo
     drive.brake_cancel()
     drive.step(200, gas=True)
     assert drive.sent == [] and drive.card.mazda_speed.auto_resume.wait_why == "map"
+    # rolling brake slowdown (no full stop): none
+    drive = Drive(params, started(params, ti_cp()), FakeSources())
+    drive.brake_cancel(full_stop=False)
+    drive.step(200, gas=True)
+    assert drive.sent == [] and drive.card.mazda_speed.auto_resume.wait_why == "not stopped"

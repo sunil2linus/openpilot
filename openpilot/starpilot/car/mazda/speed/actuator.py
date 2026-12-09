@@ -24,10 +24,12 @@ only presses toward it. Rules kept from the old fork's controller (curve_slowdow
     ENGAGE_SETTLE after that, with his button edge within DRIVER_RECENT before the cruise came on and no new one
     since, is the car still showing the speed that press set: reported as "engaged" too (changed), not his change.
   * Whole dash steps: the set speed is compared as round(set / step) (the dash reads 48.989 for 49).
-  * The car JUMP_STEPS or more faster than the set: no SET+ (it sets the car's current speed); no SET- either while
-    that is from his gas (the same jump; after our own lowering a SET- steps down as usual). A set change the other
-    way right after a press of ours (in flight, or just expired) with none of his buttons is that press landing as a
-    jump: ours, never his.
+  * The car JUMP_STEPS or more faster than the set: a SET+ jumps the set to the car's current speed, so it is only
+    sent (as a single tap, never a hold, never stacked on another press in flight) when steps(v_ego) + JUMP_MARGIN <=
+    command (landing at or below the target) and booked as our jump; refused when faster than that. No SET- while above
+    the set from his gas (the same jump; after our own lowering a SET- steps down as usual). A set change the other way
+    right after a press of ours (in flight, or just expired) with none of his buttons is that press landing as a jump:
+    ours, never his.
   * A press of ours that lands as a fraction of a step means the dash unit is not ours: off for the drive.
   * Ignored presses: NO_EFFECT_LIMIT in a row back off NO_EFFECT_BACKOFF; NO_EFFECT_TRIPS back-offs: off for the drive.
   * The car's maximum set speed is 90 mph / 145 km/h; it is only learned lower when the set speed reaches it, or
@@ -83,6 +85,9 @@ JUMP_STEPS = 2                # the car this many steps faster than the set spee
                               # does a SET- while the car is above the set from HIS GAS (r3 rt 435: our SET- at 32 mph,
                               # set 28, his gas just released, made it 31). Above the set because WE lowered it, a SET-
                               # steps down as usual (every slowdown; drives 44/45).
+JUMP_MARGIN = 1               # steps: a jump-eligible SET+ needs steps(v_ego) + this <= cmd (never overshoots target)
+JUMP_CLAIM_BELOW = 2.5        # steps: a jump-eligible SET+ landing this far below v_ego is still our jump (car slowing)
+JUMP_CLAIM_ABOVE = 1.5        # steps: ... and this far above v_ego (dash offset / accel while the tap was in flight)
 CAR_MIN_SET = 30 * KPH        # the car's own minimum set speed (18.6 mph)
 CAR_MAX_SET = (90 * MPH, 145 * KPH)
 SET_MAX_LEARN = (88 * MPH, 142 * KPH)
@@ -126,6 +131,7 @@ class Press:
   frames_sent: int = 0
   alone: bool = False
   after_release: int = 0      # hold: steps that landed after its release (HOLD_SETTLE)
+  may_jump: bool = False      # SET+ sent while car >= JUMP_STEPS faster than set: may jump to current speed
 
 
 @dataclass
@@ -277,17 +283,34 @@ class Actuator:
       self._event(out, "driver", direction=direction, before=before, after=i.set_speed, why="button")
       return
     if ours or hold_open:
-      self._consume(direction, n, out)
+      self._consume(direction, n, out, i.v_ego)
       return
     late = next((p for p in self.expired if p.direction == direction), None)
-    if late is not None and n == 1:
+    if late is not None and (n == 1 or (late.may_jump and self._is_jump_landing(direction, n, i.v_ego))):
       self.expired.remove(late)
       self.no_effect = 0
-      self._event(out, "ours", direction=direction, steps=1, late=True)
+      self._event(out, "ours", direction=direction, steps=n, late=True, **({"jump": True} if n > 1 else {}))
       return
     self._event(out, "driver", direction=direction, before=before, after=i.set_speed, why="unexplained")
 
-  def _consume(self, direction, n, out):
+  def _is_jump_landing(self, direction, n, v_ego):
+    if direction != SET_PLUS or n <= 1 or self.last_set is None:
+      return False
+    v_steps = v_ego / self.step
+    set_steps = self.last_set / self.step
+    return v_steps - JUMP_CLAIM_BELOW <= set_steps <= v_steps + JUMP_CLAIM_ABOVE
+
+  def _consume(self, direction, n, out, v_ego=0.0):
+    if self._is_jump_landing(direction, n, v_ego):
+      jp = next((p for p in self.inflight if p.direction == direction and not p.hold and p.may_jump), None)
+      if jp is not None:
+        self.inflight.remove(jp)
+        self.no_effect = 0
+        self.trips = 0
+        self._event(out, "ours", direction=direction, steps=n, jump=True)
+        if self.max_miss is not None:
+          self.max_miss = None
+        return
     taken = 0
     for p in list(self.inflight):
       if p.direction != direction or taken >= n:
@@ -490,13 +513,21 @@ class Actuator:
       return out
     projected = cur + sum(p.remaining for p in self.inflight if p.direction == SET_PLUS) \
                     - sum(p.remaining for p in self.inflight if p.direction == SET_MINUS)
+    v_steps = self.steps(i.v_ego)
+    jump_up = False
     if cmd < projected and i.allow_lower:
       if self.gas_above:
         return out                         # above the set from his gas: a SET- would jump UP to the car's speed. The
                                            # cruise brings it back to the set; the SET- goes once it is near
       direction = SET_MINUS
-    elif cmd > projected and cur < self.steps(self.top()) and self.steps(i.v_ego) < cur + JUMP_STEPS:
-      direction = SET_PLUS                 # (not while the car is faster than the set: a SET+ would jump to its speed)
+    elif cmd > projected and cur < self.steps(self.top()):
+      if v_steps < cur + JUMP_STEPS:
+        direction = SET_PLUS
+      elif v_steps + JUMP_MARGIN <= cmd and not self.inflight:
+        direction = SET_PLUS               # car faster than set, but a jump to v_ego lands <= cmd: one tap, no hold
+        jump_up = True
+      else:
+        return out
     else:
       return out
     if any(p.direction != direction for p in self.inflight):
@@ -513,7 +544,7 @@ class Actuator:
       out.would_press = direction
       return out
     gap_quanta = abs(cmd - cur) / self.quantum
-    if (not self.inflight and self.holds_allowed and gap_quanta >= HOLD_MIN_QUANTA and
+    if (not jump_up and not self.inflight and self.holds_allowed and gap_quanta >= HOLD_MIN_QUANTA and
         self._hold_bound_ok(cur, cmd, direction) and i.wheel_counter >= 0):
       self.hold = Press(direction, self.frame, remaining=10**6, hold=True)
       self.inflight.append(self.hold)
@@ -530,11 +561,11 @@ class Actuator:
     self.tap_slot += 1
     if offset is None:
       return out
-    p = Press(direction, self.frame, alone=not self.inflight)
+    p = Press(direction, self.frame, alone=not self.inflight, may_jump=jump_up)
     p.frames_sent = 1
     self.inflight.append(p)
     self.last_send = self.frame
     out.button = direction
     out.counter = (max(i.wheel_counter, 0) + offset) % 16
-    self._event(out, "tap", direction=direction, cur=cur, cmd=cmd)
+    self._event(out, "tap", direction=direction, cur=cur, cmd=cmd, **({"jump": True} if jump_up else {}))
     return out

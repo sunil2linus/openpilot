@@ -5,8 +5,8 @@ presses RES for him, so the cruise comes back at his set speed. Port of the owne
 
   A. Arm: the cruise was on for ARM_CRUISE_ON, then the driver's BRAKE turned it off (on -> off with the brake down, not
      his CANCEL, not the main switch, not a CANCEL of ours or one openpilot asked for), the main switch still on and a
-     set speed stored. Then his gas (held GAS_HOLD, brake released) brings it back. Any speed, after a stop or a
-     slowdown. No time limit: standing still never counts.
+     set speed stored. Only after the car comes to a FULL STOP (v <= MOVING_SPEED) does his gas (held GAS_HOLD, brake
+     released) bring it back (never after a rolling brake slowdown). No time limit: standing still never counts.
   B. Map guard (no timer): only on a mapped public road (road class 1 motorway .. 12 residential) with GPS trust 0, AT
      THE SEND, and the road unchanged for MAP_STABLE_TIME before it. 7.0: from the map view (mazda_mapviewd, the same
      file the curve features read): "cls" for the class, "trust" for the GPS trust and the matched road "chain" in place
@@ -176,6 +176,7 @@ class AutoResumeLogic:
   def _reset_episode(self):
     self.dist = 0.0
     self.moving_time = 0.0
+    self.stopped = False             # reached a full stop (v <= MOVING_SPEED) while armed after the brake
     self.press = None                # frame of a gas press waiting to go
     self.press_spent = False         # this gas press was used (sent, refused): a new one needs the gas released first
     self.attempt = 0
@@ -325,10 +326,12 @@ class AutoResumeLogic:
     if self.state not in (ARMED, SENDING):
       return None
 
-    # ---- armed: cruise off, waiting for his gas ----
+    # ---- armed: cruise off, waiting for a full stop then his gas ----
     self.dist += v * DT_CTRL
     if moving:
       self.moving_time += DT_CTRL
+    else:
+      self.stopped = True
     self.not_allowed_frames = self.not_allowed_frames + 1 if i.not_allowed else 0
     why = None
     if i.wheel_cancel or i.wheel_resume or i.wheel_set:
@@ -352,7 +355,10 @@ class AutoResumeLogic:
       return None
 
     if self.state == ARMED:
-      if self.press is None and not self.press_spent and self.gas_frames >= _frames(GAS_HOLD):
+      if not self.stopped:
+        if self.gas_frames >= _frames(GAS_HOLD):
+          self.wait_why = "not stopped"
+      elif self.press is None and not self.press_spent and self.gas_frames >= _frames(GAS_HOLD):
         self.press_spent = True
         self.press = f
         if not self.map_allowed(i):
@@ -378,6 +384,8 @@ class AutoResumeLogic:
 
   def _send_blocker(self, i):
     """Why no frame may go this frame ("" none)."""
+    if not self.stopped:
+      return "not stopped"
     if self.calm_frames < _frames(CALM_TIME):
       return "turning"
     if (self.frame - self.big_turn_frame) * DT_CTRL < AUTO_RESUME_BIG_TURN_WAIT:
@@ -480,6 +488,7 @@ class AutoResumeLogic:
       return
     self.state = ARMED
     self.armed_frame = f
+    self.stopped = v <= MOVING_SPEED
     self.brake_name = str(i.road_name_last or i.road_name or "")   # the last road received at his brake
     self.press_spent = i.gas_pressed     # (a gas already down at the brake is not his press)
     self._event("autoResumeArmed", set_mph=round(i.set_speed / MS_PER_MPH, 1), vEgo_mph=round(v / MS_PER_MPH, 1),

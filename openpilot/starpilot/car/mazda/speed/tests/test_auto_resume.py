@@ -48,21 +48,49 @@ class Sim:
   def kinds(self, kind):
     return [d for k, d in self.events if k == kind]
 
-  def brake_cancel(self, on_s=10, v_after_mph=None, brake_s=1.0):
-    """Cruise on `on_s`, his brake turns it off (the cruise falls 3 frames after the brake), brake held `brake_s`."""
+  def brake_cancel(self, on_s=10, v_after_mph=None, brake_s=1.0, full_stop=True):
+    """Cruise on `on_s`, his brake turns it off (the cruise falls 3 frames after the brake), brake held `brake_s`.
+    With `full_stop=True` (default), the car comes to a full stop before accelerating to `v_after_mph`."""
     self.step(on_s * F, cruise_enabled=True)
     self.step(3, brake_pressed=True)
     self.step(1, cruise_enabled=False)
-    if v_after_mph is not None:
-      self.i["v_ego"] = v_after_mph * MPH
-    self.step(int(brake_s * F))
-    self.step(1, brake_pressed=False)
+    if full_stop:
+      self.i["v_ego"] = 0.0
+      self.step(int(brake_s * F))
+      self.step(1, brake_pressed=False)
+      if v_after_mph is not None:
+        self.i["v_ego"] = v_after_mph * MPH
+    else:
+      if v_after_mph is not None:
+        self.i["v_ego"] = v_after_mph * MPH
+      self.step(int(brake_s * F))
+      self.step(1, brake_pressed=False)
 
 
-def test_highway_brake_then_gas_resumes():
+def test_rolling_brake_slowdown_without_full_stop_never_resumes():
+  # Highway or street brake slowdown without coming to a full stop: stays armed/inactive, never sends RES on gas
+  for set_mph, v_after, cls in ((70, 62, 1), (45, 20, 5), (35, 5, 7)):
+    s = Sim(set_mph=set_mph, v_mph=set_mph, road_class=cls)
+    s.brake_cancel(v_after_mph=v_after, full_stop=False)
+    assert s.lg.state == ar.ARMED and not s.lg.stopped
+    s.step(2 * F, gas_pressed=True)
+    assert s.sent == [] and not s.i["cruise_enabled"] and s.lg.wait_why == "not stopped", (set_mph, v_after)
+  # Brake -> brief creep gas -> brake to full stop -> gas: resumes only after the full stop
+  s = Sim(set_mph=45, v_mph=45, road_class=5)
+  s.brake_cancel(v_after_mph=12, full_stop=False)
+  s.step(F, gas_pressed=True, v_ego=15 * MPH)
+  assert s.sent == [] and not s.lg.stopped
+  s.step(F, gas_pressed=False, brake_pressed=True, v_ego=0.0)
+  assert s.lg.stopped
+  s.step(1, brake_pressed=False)
+  s.step(F, gas_pressed=True, v_ego=12 * MPH)
+  assert s.sent and s.sent[0][1] == RES and s.i["cruise_enabled"]
+
+
+def test_full_stop_brake_then_gas_resumes():
   s = Sim(set_mph=70, v_mph=70, road_class=1)
-  s.brake_cancel(v_after_mph=62)
-  assert s.lg.state == ar.ARMED and s.kinds("autoResumeArmed")[0]["map_ok"]
+  s.brake_cancel(v_after_mph=15, full_stop=True)
+  assert s.lg.state == ar.ARMED and s.lg.stopped and s.kinds("autoResumeArmed")[0]["map_ok"]
   s.step(3 * F)                                  # coasting, no gas: nothing
   assert s.sent == []
   s.step(int(0.29 * F), gas_pressed=True)        # under GAS_HOLD: not a press yet
@@ -340,7 +368,7 @@ def test_distance_limit():
 def test_moving_time_limit_mirrors_the_panda():
   # a crawl: 5 mph for 175 s is ~390 m (under the distance) but past the panda's 180 s window less a margin
   s = Sim(set_mph=45, v_mph=45, road_class=0)
-  s.brake_cancel(v_after_mph=5)
+  s.brake_cancel(v_after_mph=5, full_stop=False)
   s.step(int(ar.AUTO_RESUME_MAX_MOVING * F) - 150)    # (the 1 s with the brake down after the fall counts too)
   assert s.lg.state == ar.ARMED
   s.step(100)
@@ -442,8 +470,8 @@ def test_gas_down_at_the_brake_is_not_his_press():
   s = Sim()
   s.step(10 * F)
   s.step(3, brake_pressed=True, gas_pressed=True)
-  s.step(1, cruise_enabled=False)
-  s.step(10, brake_pressed=False)
+  s.step(1, cruise_enabled=False, v_ego=0.0)
+  s.step(10, brake_pressed=False, v_ego=15 * MPH)
   s.step(2 * F)
   assert s.sent == []
   s.step(1, gas_pressed=False)
