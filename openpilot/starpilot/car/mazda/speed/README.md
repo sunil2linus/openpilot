@@ -597,3 +597,9 @@ no steering at a standstill (steering comes back as soon as the car moves). The 
 new param (its Mazda profile is compiled in); with the old binary AOL simply stays off.
 Rebuild it on the device with `tools/mazda_ti_aol/pandad_device_build.sh` (a separate checkout under /data/aolbuild)
 and check the result with `tools/mazda_ti_aol/check_pandad.py` before committing it; then refresh `prebuilt.json`.
+The script builds every AArch64 file our changes reach: `pandad` + `pandad.o` (the AOL profile),
+`openpilot/common/libcommon.a` and `libparams_c.so` (our Params keys `TorqueInterceptorEnabled` and
+`MazdaSpeedControlConfig` are compiled in) and `panda/tests/libpanda/libpanda.so` (the Mazda safety code). It builds
+them twice: from the plain upstream snapshot the branch is merged on (on 7.1: 1387da340f, StarPilot 7.1.0; override
+with `BASE=<commit>`), which should reproduce upstream's committed files, and from the branch head. Until all five
+files are rebuilt and committed the branch is not installable. StarPilot 7.1 needs AGNOS 20.8.3 (`launch_env.sh`).

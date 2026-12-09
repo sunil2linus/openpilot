@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
-# Build pandad on the comma device (AGNOS) for the Mazda TI Always On Lateral change, in a SEPARATE checkout.
+# Build the device-only (AArch64) binaries of the Mazda TI Always On Lateral branch on the comma device (AGNOS), in a
+# SEPARATE checkout:
+#   openpilot/selfdrive/pandad/pandad (+ pandad.o)  the Mazda AOL profile (aol_policy.h) is compiled in
+#   openpilot/common/libcommon.a, libparams_c.so    our Params keys (params_keys.h) are compiled in
+#   panda/tests/libpanda/libpanda.so                the Mazda safety code (mazda.h, mazda_stock_aol.h) is compiled in
 #
 #   bash /data/aolbuild/src/tools/mazda_ti_aol/pandad_device_build.sh build
 #
 # It never touches /data/openpilot (the running build) or the shared scons cache (/data/scons_cache), and refuses to
-# run while the car is on (IsOnroad). It builds the pandad target twice in /data/aolbuild/src:
-#   1. "base": the commit before the pandad source change (unchanged source), to compare with the committed binary;
-#   2. "new":  the branch head (the new Mazda AOL profile).
+# run while the car is on (IsOnroad). It builds the targets twice in /data/aolbuild/src:
+#   1. "base": the plain upstream snapshot the branch is merged on (unchanged upstream source), to compare with the
+#      binaries upstream committed there (checks that the device toolchain reproduces them);
+#   2. "new":  the branch head (our Mazda changes).
+# BASE defaults to the StarPilot 7.1.0 snapshot commit of s7.1-mazda-aol; set BASE=<commit> to use another one.
 # Each time every tracked file the build changed is saved under /data/aolbuild/out/<phase>/, with logs and
 # sha256 lists, and everything is packed into /data/media/0/aolbuild.tar (to copy to the PC with scp).
 # Check the tar with tools/mazda_ti_aol/check_pandad.py before committing anything.
@@ -18,8 +24,11 @@ RUN=$WORK/run.sh
 OUT=$WORK/out
 REPORT=$WORK/report
 TAR=/data/media/0/aolbuild.tar
-TARGET=openpilot/selfdrive/pandad/pandad
+TARGETS=(openpilot/selfdrive/pandad/pandad openpilot/common/libcommon.a openpilot/common/libparams_c.so
+         panda/tests/libpanda/libpanda.so)
 PROFILE=openpilot/starpilot/car/mazda/aol_policy.h
+# StarPilot 7.1.0 (stable b9822a2fc1) snapshot commit on s7.1-mazda-aol: its tree is exactly upstream 7.1.0
+UPSTREAM_SNAPSHOT=1387da340fc0acbbe49b3dbc56f6132bef52fec6
 JOBS=${JOBS:-4}
 
 die() { echo "ERROR: $*" >&2; exit 1; }
@@ -43,10 +52,12 @@ avail_kb=$(df -Pk /data | awk 'NR==2{print $4}')
 
 cd "$SRC"
 NEW=$(git rev-parse HEAD)
-CHANGE=$(git log -1 --format=%H -- "$PROFILE")
-BASE=$(git rev-parse "$CHANGE^")
-git cat-file -e "$BASE^{commit}" || die "base commit not fetched (clone with more depth)"
+BASE=${BASE:-$UPSTREAM_SNAPSHOT}
+git cat-file -e "$BASE^{commit}" || die "base commit $BASE not fetched (clone with more depth)"
+BASE=$(git rev-parse "$BASE^{commit}")
+git merge-base --is-ancestor "$BASE" "$NEW" || die "base $BASE is not an ancestor of the branch head"
 grep -q '1024U' "$PROFILE" || die "this checkout does not have the new Mazda AOL profile"
+! git show "$BASE:$PROFILE" 2>/dev/null | grep -q '1024U' || die "base $BASE already has the Mazda AOL profile: not plain upstream"
 
 rm -rf "$OUT" "$REPORT"
 mkdir -p "$OUT" "$REPORT" "$WORK/scons_cache"
@@ -91,7 +102,7 @@ build_phase() {
   echo "==> $phase: $commit"
   git checkout -f -q --detach "$commit"
   local started=$(date +%s)
-  if ! bash scripts/native_device_build.sh scons -j"$JOBS" --cache-disable --verbose --ccflags="$MAP" "$TARGET" \
+  if ! bash scripts/native_device_build.sh scons -j"$JOBS" --cache-disable --verbose --ccflags="$MAP" "${TARGETS[@]}" \
        > "$REPORT/$phase.scons.log" 2>&1; then
     tail -40 "$REPORT/$phase.scons.log"
     die "$phase build failed (log: $REPORT/$phase.scons.log)"
@@ -104,10 +115,10 @@ build_phase() {
     cp -p "$path" "$OUT/$phase/$path"
     echo "$(sha256sum "$path" | cut -d' ' -f1) $(git show "$commit:$path" | sha256sum | cut -d' ' -f1) $path" >> "$REPORT/$phase.sha256"
   done < "$REPORT/$phase.status"
-  # the pandad outputs are always saved, also when identical to the committed ones
-  for f in pandad pandad.o main.o panda_safety.o libpanda.a panda.o panda_usb.o spi.o; do
-    p=openpilot/selfdrive/pandad/$f
-    mkdir -p "$OUT/$phase/openpilot/selfdrive/pandad"
+  # the outputs are always saved, also when identical to the committed ones
+  for p in openpilot/selfdrive/pandad/{pandad,pandad.o,main.o,panda_safety.o,libpanda.a,panda.o,panda_usb.o,spi.o} \
+           openpilot/common/libcommon.a openpilot/common/libparams_c.so panda/tests/libpanda/libpanda.so; do
+    mkdir -p "$OUT/$phase/$(dirname "$p")"
     cp -p "$p" "$OUT/$phase/$p"
   done
   echo "    tracked files changed by the build:"
@@ -121,6 +132,8 @@ git checkout -f -q --detach "$NEW"
 rm -f "$TAR"
 tar -C "$WORK" -cf "$TAR" out report
 echo "==> packed $TAR ($(du -h "$TAR" | cut -f1))"
-base_same=$(awk '$3 == "openpilot/selfdrive/pandad/pandad" { print ($1 == $2) ? "IDENTICAL" : "DIFFERENT" }' "$REPORT/base.sha256")
-echo "==> unchanged source rebuilt vs committed pandad: ${base_same:-IDENTICAL (not changed by the build)}"
+for t in "${TARGETS[@]}"; do
+  same=$(awk -v t="$t" '$3 == t { print ($1 == $2) ? "IDENTICAL" : "DIFFERENT" }' "$REPORT/base.sha256")
+  echo "==> unchanged upstream source rebuilt vs committed $t: ${same:-IDENTICAL (not changed by the build)}"
+done
 echo "==> DONE. Copy $TAR to the PC, then run the cleanup command."

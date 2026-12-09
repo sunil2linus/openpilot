@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Check a pandad built on the device (tools/mazda_ti_aol/pandad_device_build.sh) before committing it.
+"""Check the binaries built on the device (tools/mazda_ti_aol/pandad_device_build.sh) before committing them:
+pandad + pandad.o, libcommon.a, libparams_c.so and libpanda.so.
 
   python3 tools/mazda_ti_aol/check_pandad.py /path/to/aolbuild.tar [--repo .]
 
 Needs aarch64-linux-gnu binutils and gcc, and qemu-aarch64. Nothing from the tar is executed: only the bytes of one
 function (mazda_aol_param, no calls or memory loads) are run in a small harness under qemu-aarch64 for every uint16
-param. Prints PASS / FAIL per check and, when all pass, the two files to copy into the repo.
+param. Prints PASS / FAIL per check and, when all pass, the files to copy into the repo.
 """
 import argparse
 import hashlib
@@ -18,11 +19,17 @@ from pathlib import Path
 
 PANDAD = "openpilot/selfdrive/pandad/pandad"
 PANDAD_O = "openpilot/selfdrive/pandad/pandad.o"
+LIBCOMMON = "openpilot/common/libcommon.a"
+LIBPARAMS = "openpilot/common/libparams_c.so"
+LIBPANDA = "panda/tests/libpanda/libpanda.so"
+# our Params keys (params_keys.h) compiled into libcommon.a / libparams_c.so, and a Mazda TI safety symbol in libpanda.so
+OUR_KEYS = (b"TorqueInterceptorEnabled", b"MazdaSpeedControlConfig")
+TI_SAFETY_SYMBOL = "mazda_ti_aol_param"
 FUNCTION = "_Z15mazda_aol_paramt"
 EXPECTED_NEW = [0, 1032, 1288, 1544, 1800]
 EXPECTED_OLD = [0]
 # The only tracked files the new source may change; every other change must also be in the unchanged-source build
-COMMIT_FILES = (PANDAD, PANDAD_O)
+COMMIT_FILES = (PANDAD, PANDAD_O, LIBCOMMON, LIBPARAMS, LIBPANDA)
 results = []
 
 
@@ -173,7 +180,26 @@ def main():
     others = sorted(n for n in defined_symbols(committed) if re.fullmatch(r"_Z\d+\w+_aol_param\w*", n) and n != FUNCTION)
     same = [n for n in others if function_bytes(new_bin, n) == function_bytes(committed, n)]
     check("every other AOL profile function is byte-identical", same == others and others, f"{len(same)} of {len(others)}")
-    # 4. tracked files: only pandad and pandad.o may differ because of the new source
+    # 4. the libraries: same kind of file as the committed ones, and they carry our keys / the Mazda TI safety code
+    base_libs = root / "out/base"
+    new_libs = root / "out/new"
+    for path in (LIBPARAMS, LIBPANDA):
+      committed_lib = Path(tmp) / Path(path).name
+      committed_lib.write_bytes(git_blob(repo, base, path))
+      for label, built in (("unchanged-source build", base_libs / path), ("new build", new_libs / path)):
+        h, hc = header(built), header(committed_lib)
+        check(f"{label} {Path(path).name}: AArch64 shared object like the committed one", h == hc and h["Machine"] == "AArch64", str(h))
+        check(f"{label} {Path(path).name}: same linked libraries", needed(built) == needed(committed_lib), ", ".join(needed(built)))
+        gv, gc = glibc_versions(built), glibc_versions(committed_lib)
+        check(f"{label} {Path(path).name}: no newer glibc symbol version", (gv[-1] if gv else ()) <= (gc[-1] if gc else ()))
+    for path in (LIBCOMMON, LIBPARAMS):
+      new_data, base_data = (new_libs / path).read_bytes(), (base_libs / path).read_bytes()
+      check(f"new {Path(path).name} has our Params keys", all(k in new_data for k in OUR_KEYS))
+      check(f"unchanged-source {Path(path).name} has none of them", not any(k in base_data for k in OUR_KEYS))
+    check("new libcommon.a is an ar archive", (new_libs / LIBCOMMON).read_bytes().startswith(b"!<arch>\n"))
+    check("new libpanda.so has the Mazda TI safety code", TI_SAFETY_SYMBOL in defined_symbols(new_libs / LIBPANDA))
+    check("unchanged-source libpanda.so does not", TI_SAFETY_SYMBOL not in defined_symbols(base_libs / LIBPANDA))
+    # 5. tracked files: only the files above may differ because of the new source
     def changed(phase):
       rows = [l.split() for l in (root / f"report/{phase}.sha256").read_text().splitlines() if l.strip()]
       return {path: built for built, committed_sha, path in rows if built != committed_sha}
@@ -185,10 +211,10 @@ def main():
       print("INFO  changed by the device toolchain alone (the same in the unchanged-source build; NOT to commit): " + ", ".join(env_only))
     check("pandad.o is an AArch64 relocatable object", header(new_obj)["Type"].startswith("REL") and header(new_obj)["Machine"] == "AArch64")
     if all(results):
-      print("\nALL PASS. Copy exactly these two files into the repo, then commit and refresh prebuilt.json:")
+      print("\nALL PASS. Copy exactly these files into the repo, then commit and refresh prebuilt.json:")
       for p in COMMIT_FILES:
         print(f"  out/new/{p} (in the tar) -> {p}  sha256 {sha((root / 'out/new' / p).read_bytes())}")
-      print(f"  tar -xf {args.tar} -C <scratch dir> out/new/{PANDAD} out/new/{PANDAD_O}, then copy both")
+      print(f"  tar -xf {args.tar} -C <scratch dir> " + " ".join(f"out/new/{p}" for p in COMMIT_FILES) + ", then copy them")
       return 0
     print("\nFAILED: do not commit the binary.")
     return 1
