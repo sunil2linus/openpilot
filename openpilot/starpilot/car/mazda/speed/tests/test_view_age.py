@@ -245,8 +245,11 @@ def test_auto_resume_map_guard_passes_at_the_gps_rate(hz):
   sent, waits = [], set()
   for f in range(1, 1600):
     now = f * 0.01
+    # his brake cancels the cruise at 45 mph and brings the car to a FULL STOP (auto-resume only fires after one),
+    # then his gas pulls away and the resume goes at 15 mph
+    v = 45 * MPH if f < 1000 else (0.0 if f < 1200 else 15 * MPH)
     d = dict(base, cruise_enabled=(f < 1000 and not sent) or bool(sent), brake=1000 - 3 <= f < 1100,
-             gas=f >= 1200, wheel_counter=(f // 10) % 16)
+             gas=f >= 1200, v_ego=v, wheel_counter=(f // 10) % 16)
     i = ar.inputs_from(d, {"now": now, "view": mk(now), "engageable": True}, road)
     if f > 300:
       assert i.plan_alive and lg.map_ok(i)
@@ -255,7 +258,8 @@ def test_auto_resume_map_guard_passes_at_the_gps_rate(hz):
       waits.add(lg.wait_why)
     if b is not None:
       sent.append(f)
-  assert sent and not {"map", "road just changed", "road name not fresh"} & waits, waits
+  assert lg.stopped and sent and sent[0] >= 1200, sent
+  assert not {"map", "road just changed", "road name not fresh"} & waits, waits
 
 
 def test_auto_resume_needs_the_road_in_two_views():
