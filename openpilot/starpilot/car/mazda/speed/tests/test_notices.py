@@ -376,7 +376,7 @@ def selfdrived_fixture():
   from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
   from openpilot.selfdrive.selfdrived.tests.test_force_stop_alert import NOW, Sources
   from openpilot.starpilot.controllers.mode_actions import SwitchbackCooldown
-  from openpilot.starpilot.longitudinal.force_stop_alert import HoldAlertState
+  from openpilot.starpilot.longitudinal.enhanced_stop_alert import HoldAlertState
   drive = SelfdriveD.__new__(SelfdriveD)
   drive.CP = structs.CarParams(brand="mazda")
   drive.enabled, drive.personality, drive.is_metric = True, log.LongitudinalPersonality.standard, False

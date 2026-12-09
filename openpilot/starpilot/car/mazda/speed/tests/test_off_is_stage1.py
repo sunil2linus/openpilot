@@ -151,18 +151,25 @@ def test_on_without_a_map_never_presses(tmp_path, monkeypatch):
 def test_card_hook_is_the_only_call_and_only_for_mazda():
   src = (ROOT / "openpilot/selfdrive/car/card.py").read_text()
   # Two mentions only: the module-level import (moved out of the frame loop on Dec 6 to trim per-frame load) and the
-  # one call. The call sits right after CI.apply, only for Mazda, and its result is exactly what publish_sendcan sends.
+  # one call. The call is only for Mazda, it gets the engaged-path CI.apply output, and its result is exactly what
+  # publish_sendcan sends (7.1 put the Hyundai-only stock_slc append between CI.apply and the send; the hook now sits
+  # last, right before the send).
   assert src.count("update_mazda_speed") == 2
   assert src.count("\nfrom openpilot.starpilot.car.mazda.speed.caller import update as update_mazda_speed\n") == 1
   assert src.count("update_mazda_speed(") == 1
-  hook = src[src.index("self.CI.apply(CC, now_nanos)\n      if self.CP.brand == \"mazda\""):]
-  lines = hook.splitlines()[:4]
-  assert src.count("self.last_actuators_output, can_sends = " + lines[0] + "\n") == 1     # the engaged-path apply
-  assert lines[1].strip() == 'if self.CP.brand == "mazda":'
-  assert lines[2].strip() == "can_sends = update_mazda_speed(self, CS, CC, can_sends, now_nanos)"
-  assert lines[3].strip() == "self.publish_sendcan(can_sends, valid=CS.canValid)"
-  assert len(lines[2]) - len(lines[2].lstrip()) > len(lines[1]) - len(lines[1].lstrip())   # inside the Mazda branch
-  assert len(lines[3]) - len(lines[3].lstrip()) == len(lines[1]) - len(lines[1].lstrip())  # sent for every brand
+  lines = src.splitlines()
+  k = next(n for n, line in enumerate(lines) if "update_mazda_speed(" in line)
+  indent = lambda line: len(line) - len(line.lstrip())
+  assert lines[k].strip() == "can_sends = update_mazda_speed(self, CS, CC, can_sends, now_nanos)"
+  assert lines[k - 1].strip() == 'if self.CP.brand == "mazda":'
+  assert indent(lines[k]) > indent(lines[k - 1])                                   # inside the Mazda branch
+  assert lines[k + 1].strip() == "self.publish_sendcan(can_sends, valid=CS.canValid)"
+  assert indent(lines[k + 1]) == indent(lines[k - 1])                              # sent for every brand
+  a = max(n for n in range(k) if "self.CI.apply(" in lines[n])                     # the apply it follows
+  assert lines[a].strip() == "self.last_actuators_output, can_sends = self.CI.apply(CC, now_nanos)"
+  assert indent(lines[a]) == indent(lines[k - 1])
+  between = lines[a + 1:k - 1]
+  assert not any("publish_sendcan" in line or "can_sends =" in line for line in between), between  # nothing sent or replaced
 
 
 @pytest.mark.parametrize("raw", [None, b'{"version":4}', b'{"version":4,"enabled":false,"stops":"on","notices":true}',
