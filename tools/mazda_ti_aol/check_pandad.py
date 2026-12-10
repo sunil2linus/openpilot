@@ -150,22 +150,30 @@ def main():
     # 1. the build of the UNCHANGED source (equivalence of the device build with the committed one)
     base_identical = sha(base_bin.read_bytes()) == sha(committed.read_bytes())
     print(f"INFO  unchanged-source pandad {'is BYTE-IDENTICAL to' if base_identical else 'differs from'} the committed one")
+    # The committed (upstream) binary comes from upstream's build container; a device build uses the device toolchain
+    # (on AGNOS libusb is linked statically, the clang version can differ). So: kind of file, interpreter and glibc
+    # ceiling against the committed binary; linked libraries, sections, .text size and symbols of the NEW build
+    # against the UNCHANGED-SOURCE build from the same device and toolchain. Base vs committed is shown, not judged.
     for label, path in (("unchanged-source build", base_bin), ("new build", new_bin)):
       h, hc = header(path), header(committed)
       check(f"{label}: ELF64 AArch64 PIE like the committed binary", h == hc and h["Machine"] == "AArch64", str(h))
       check(f"{label}: same interpreter", interpreter(path) == interpreter(committed), str(interpreter(path)))
-      check(f"{label}: same linked libraries", needed(path) == needed(committed), ", ".join(needed(path)))
       gv, gc = glibc_versions(path), glibc_versions(committed)
       check(f"{label}: no newer glibc symbol version", (gv[-1] if gv else ()) <= (gc[-1] if gc else ()),
             f"max {'.'.join(map(str, gv[-1])) if gv else '-'} (committed {'.'.join(map(str, gc[-1])) if gc else '-'})")
-      s, sc = sections(path), sections(committed)
-      check(f"{label}: same sections", [v[0] for v in s.values()] == [v[0] for v in sc.values()])
-      text = next(v[3] for v in s.values() if v[0] == ".text")
-      text_c = next(v[3] for v in sc.values() if v[0] == ".text")
-      check(f"{label}: .text size within 1 %", abs(text - text_c) <= text_c / 100, f"{text} vs {text_c}")
-      check(f"{label}: same defined symbols", defined_symbols(path) == defined_symbols(committed),
-            "only in new: %s; only in committed: %s" % (sorted(defined_symbols(path) - defined_symbols(committed))[:5],
-                                                       sorted(defined_symbols(committed) - defined_symbols(path))[:5]))
+    if needed(base_bin) != needed(committed):
+      print("INFO  device toolchain links differently from the committed binary: device %s, committed %s"
+            % (", ".join(needed(base_bin)), ", ".join(needed(committed))))
+    check("new build: same linked libraries as the unchanged-source build", needed(new_bin) == needed(base_bin),
+          ", ".join(needed(new_bin)))
+    s, sb = sections(new_bin), sections(base_bin)
+    check("new build: same sections as the unchanged-source build", [v[0] for v in s.values()] == [v[0] for v in sb.values()])
+    text = next(v[3] for v in s.values() if v[0] == ".text")
+    text_b = next(v[3] for v in sb.values() if v[0] == ".text")
+    check("new build: .text size within 1 % of the unchanged-source build", abs(text - text_b) <= text_b / 100, f"{text} vs {text_b}")
+    check("new build: same defined symbols as the unchanged-source build", defined_symbols(new_bin) == defined_symbols(base_bin),
+          "only in new: %s; only in base: %s" % (sorted(defined_symbols(new_bin) - defined_symbols(base_bin))[:5],
+                                                 sorted(defined_symbols(base_bin) - defined_symbols(new_bin))[:5]))
     # 2. the profile function itself, run for every param
     for label, path, expected in (("committed", committed, EXPECTED_OLD), ("unchanged-source build", base_bin, EXPECTED_OLD),
                                   ("new build", new_bin, EXPECTED_NEW), ("new pandad.o", new_obj, EXPECTED_NEW)):
@@ -177,9 +185,11 @@ def main():
         check(f"{label}: Mazda AOL profile accepts exactly {expected}", got == expected, str(got[:8]))
     check("new pandad and pandad.o have the same profile code", function_bytes(new_bin) == function_bytes(new_obj))
     # 3. every other AOL profile function is unchanged
-    others = sorted(n for n in defined_symbols(committed) if re.fullmatch(r"_Z\d+\w+_aol_param\w*", n) and n != FUNCTION)
-    same = [n for n in others if function_bytes(new_bin, n) == function_bytes(committed, n)]
-    check("every other AOL profile function is byte-identical", same == others and others, f"{len(same)} of {len(others)}")
+    # (new against the unchanged-source build: same device compiler, so only our source change may differ)
+    others = sorted(n for n in defined_symbols(base_bin) if re.fullmatch(r"_Z\d+\w+_aol_param\w*", n) and n != FUNCTION)
+    same = [n for n in others if function_bytes(new_bin, n) == function_bytes(base_bin, n)]
+    check("every other AOL profile function is byte-identical to the unchanged-source build", same == others and others,
+          f"{len(same)} of {len(others)}")
     # 4. the libraries: same kind of file as the committed ones, and they carry our keys / the Mazda TI safety code
     base_libs = root / "out/base"
     new_libs = root / "out/new"
@@ -189,7 +199,9 @@ def main():
       for label, built in (("unchanged-source build", base_libs / path), ("new build", new_libs / path)):
         h, hc = header(built), header(committed_lib)
         check(f"{label} {Path(path).name}: AArch64 shared object like the committed one", h == hc and h["Machine"] == "AArch64", str(h))
-        check(f"{label} {Path(path).name}: same linked libraries", needed(built) == needed(committed_lib), ", ".join(needed(built)))
+        if label == "new build":
+          check(f"new build {Path(path).name}: same linked libraries as the unchanged-source build",
+                needed(built) == needed(base_libs / path), ", ".join(needed(built)))
         gv, gc = glibc_versions(built), glibc_versions(committed_lib)
         check(f"{label} {Path(path).name}: no newer glibc symbol version", (gv[-1] if gv else ()) <= (gc[-1] if gc else ()))
     for path in (LIBCOMMON, LIBPARAMS):

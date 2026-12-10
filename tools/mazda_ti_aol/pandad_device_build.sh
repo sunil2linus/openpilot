@@ -43,6 +43,10 @@ fi
 
 # ---- guards ----
 [[ -f /AGNOS ]] || die "not an AGNOS device"
+WANT_AGNOS=$(sed -n 's/.*AGNOS_VERSION="\([0-9.]*\)".*/\1/p' "$SRC/launch_env.sh" | head -1)
+HAVE_AGNOS=$(cat /VERSION 2>/dev/null)
+[[ -n "$WANT_AGNOS" && "$HAVE_AGNOS" == "$WANT_AGNOS" ]] || \
+  die "device runs AGNOS '$HAVE_AGNOS' but this branch needs '$WANT_AGNOS' (launch_env.sh): update AGNOS first"
 [[ "$(readlink -f "$SRC")" != "$(readlink -f /data/openpilot)" ]] || die "refusing to build in /data/openpilot"
 if [[ -f /data/params/d/IsOnroad ]] && [[ "$(cat /data/params/d/IsOnroad 2>/dev/null)" == "1" ]]; then
   die "the car is on (IsOnroad): park and turn the car off first"
@@ -101,6 +105,9 @@ build_phase() {
   local phase=$1 commit=$2
   echo "==> $phase: $commit"
   git checkout -f -q --detach "$commit"
+  # no build leftovers from the previous phase (untracked objects, scons signatures): every phase builds from clean
+  git clean -fdxq -- openpilot/common openpilot/selfdrive/pandad panda/tests/libpanda opendbc_repo/opendbc/safety
+  rm -f .sconsign.dblite
   local started=$(date +%s)
   if ! bash scripts/native_device_build.sh scons -j"$JOBS" --cache-disable --verbose --ccflags="$MAP" "${TARGETS[@]}" \
        > "$REPORT/$phase.scons.log" 2>&1; then
