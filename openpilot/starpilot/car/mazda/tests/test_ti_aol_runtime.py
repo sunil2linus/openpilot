@@ -189,6 +189,38 @@ def test_stock_profile_source_expiry_with_the_brake_unchanged():
     assert str(axis.faultReason) == 'critical'
 
 
+@pytest.mark.parametrize('engaged_after', [True, False])
+def test_brake_disengage_during_slow_host_tick_keeps_ti_lateral(engaged_after):
+  # drive 00000023--e2da648f70 seg 8 (504.568 s): brake pressed at 45 mph while cruise is engaged,
+  # host tick > 30 ms late with fresh carState (engaged_after=True: pedalPressed; False: pedalPressed + pcmDisable)
+  with ExitStack() as cleanup:
+    sd, drive = runtime(cleanup, ti_cp(), True)
+    for tick in (0, 1, 2):
+      drive(tick, native_request_long=False, observed_state=state(engaged=True, speed=20.0))
+    axis, _, _ = drive(6, native_request_long=False, observed_state=state(engaged=engaged_after, brake=True, speed=20.0))
+    assert axis.lateralActive and str(axis.faultReason) == 'none'
+    assert not sd.aol_authority_lost and 'controlsMismatch' not in names(sd)
+
+
+def test_already_off_pcm_disable_during_slow_host_tick_keeps_ti_lateral():
+  with ExitStack() as cleanup:
+    sd, drive = runtime(cleanup, ti_cp(), False)
+    for tick in (0, 1, 2):
+      drive(tick, native_request_long=False, observed_state=state(engaged=False, speed=20.0))
+    axis, _, _ = drive(6, native_request_long=False, observed_state=state(engaged=False, speed=20.0))
+    assert axis.lateralActive and str(axis.faultReason) == 'none'
+    assert not sd.aol_authority_lost and 'controlsMismatch' not in names(sd)
+
+
+def test_stock_profile_brake_disengage_during_slow_host_tick_unchanged():
+  with ExitStack() as cleanup:
+    sd, drive = runtime(cleanup, stock_cp(), True)
+    for tick in (0, 1, 2):
+      drive(tick, native_request_long=False, observed_state=state(engaged=True, speed=20.0))
+    axis, _, _ = drive(6, native_request_long=False, observed_state=state(engaged=True, brake=True, speed=20.0))
+    assert str(axis.faultReason) == 'critical' and 'controlsMismatch' in names(sd)
+
+
 # ---- card intent: a native denial that belongs to a stop is no rejection (TI profile only) ----
 
 def cs(**fields):

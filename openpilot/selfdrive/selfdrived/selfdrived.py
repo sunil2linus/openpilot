@@ -1702,12 +1702,14 @@ class SelfdriveD:
           user_disable = False
     from opendbc.car.hyundai.blended_stock_aol import qualified as blended_stock_qualified
     from opendbc.car.subaru.stock_aol import qualified as subaru_stock_qualified
+    from opendbc.car.mazda.ti_aol import qualified as mazda_ti_qualified
     if (user_disable and fresh_successor and proof[6] and not proof[7] and proof[8] and not proof[9] and
         decision.desired_lateral and not decision.desired_longitudinal and not decision.longitudinal_active and
         not self.enabled and not self.active and (
           self.CP.brand == 'toyota' and toyota_qualified(self.CP, marked_only=True) or
           (self.CP.brand == 'hyundai' and blended_stock_qualified(self.CP, marked_only=True) or
-           self.CP.brand == 'subaru' and subaru_stock_qualified(self.CP, marked_only=True)) and
+           self.CP.brand == 'subaru' and subaru_stock_qualified(self.CP, marked_only=True) or
+           self.CP.brand == 'mazda' and mazda_ti_qualified(self.CP, marked_only=True)) and
           not physical_cancel(CS, self.CP) and not any(physical_cancel(sample, self.CP)
             for sample, _ in getattr(self, 'car_state_samples', ()))) and
         CS.cruiseState.available and not CS.cruiseState.enabled and
@@ -1747,11 +1749,18 @@ class SelfdriveD:
           # The stock cruise minimum speed doesn't revoke a fresh LAT-only successor.
           user_disable = any(event.userDisable and event.name != EventName.speedTooLow for event in self.events.to_msg())
     if user_disable and fresh_successor and decision.lateral_active and not decision.longitudinal_active and self.CP.brand == 'mazda':
-      from openpilot.starpilot.car.mazda.aol import physical_cancel_lateral_allowed
+      from openpilot.starpilot.car.mazda.aol import physical_cancel_lateral_allowed, ti_brake_withdrawal
       native = current_native(self.sm, self.CP, now_ns=now_ns, axis_session_id=self.aol_session_id)
       if physical_cancel_lateral_allowed(self.CP, CS, intent, native, settings=self.aol_settings,
-          previous=decision, source_ns=source_ns, now_ns=now_ns, axis_session_id=self.aol_session_id):
-        user_disable = any(event.userDisable and event.name != EventName.buttonCancel for event in self.events.to_msg())
+          previous=decision, source_ns=source_ns, now_ns=now_ns, axis_session_id=self.aol_session_id,
+          allow_brake=True, cancel_samples=getattr(self, 'car_state_envelopes', ())):
+        # Torque Interceptor profile: the driver's brake (the cruise comes off a few frames later, so pcmDisable follows)
+        # takes the ordinary cruise off but keeps the granted LAT axis. Stock Mazda: Cancel only, as before.
+        brake = ti_brake_withdrawal(self.CP, CS, settings=self.aol_settings, source_ns=source_ns, now_ns=now_ns,
+                                    cancel_samples=getattr(self, 'car_state_envelopes', ()))
+        exempt = ((EventName.buttonCancel, EventName.pcmDisable, EventName.pedalPressed) if brake else
+                  (EventName.buttonCancel,))
+        user_disable = any(event.userDisable and event.name not in exempt for event in self.events.to_msg())
     if (user_disable and fresh_successor and proof[8] and self.CP.brand == 'volkswagen' and
         decision.lateral_active and not decision.longitudinal_active):
       from openpilot.starpilot.car.volkswagen.aol import physical_cancel_lateral_allowed

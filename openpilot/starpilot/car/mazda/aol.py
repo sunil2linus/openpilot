@@ -44,13 +44,43 @@ def create_intent(cp, settings):
   return MazdaStockCardIntent(cp, settings)
 
 
+def _ti_brake_sample_ok(cp, settings, state):
+  """One healthy Drive-gear brake press (no gas) of the Torque Interceptor profile, above any brake pause speed."""
+  import math
+  return bool(state.brakePressed and not state.gasPressed and state.canValid and not state.canTimeout and
+    state.cruiseState.available and not state.steerFaultTemporary and not state.steerFaultPermanent and
+    not state.accFaulted and not state.doorOpen and not state.seatbeltUnlatched and
+    not state.vehicleSensorsInvalid and not state.steeringDisengage and not state.regenBraking and
+    state.gearShifter == structs.CarState.GearShifter.drive and
+    (settings.pause_brake_mps <= 0 or state.standstill or
+     (math.isfinite(state.vEgo) and state.vEgo >= settings.pause_brake_mps)))
+
+
+def ti_brake_withdrawal(cp, cs, *, settings, source_ns, now_ns, cancel_samples=()):
+  """Torque Interceptor profile only: the driver's brake takes the cruise off but keeps a granted LAT axis. True when
+  the current state or a recent drained car state (same checks) is such a brake press."""
+  from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS
+  try:
+    if settings is None or not ti_aol.qualified(cp, marked_only=True):
+      return False
+    if _ti_brake_sample_ok(cp, settings, cs):
+      return True
+    return any(sample.valid and 0 < sample.logMonoTime <= source_ns and now_ns - sample.logMonoTime <= AXIS_MAX_AGE_NS and
+               _ti_brake_sample_ok(cp, settings, sample.carState) for sample in cancel_samples)
+  except (AttributeError, KeyError, IndexError, TypeError, ValueError, OverflowError):
+    return False
+
+
 def physical_cancel_lateral_allowed(cp, cs, intent, native, *, settings, previous,
-                                    source_ns, now_ns, axis_session_id) -> bool:
-  """Let the mapped intent owner apply Cancel while retaining a granted LAT axis."""
+                                    source_ns, now_ns, axis_session_id, allow_brake=False, cancel_samples=()) -> bool:
+  """Let the mapped intent owner apply Cancel (or, only with the Torque Interceptor profile and allow_brake, the driver's
+  brake) while retaining a granted LAT axis."""
   from openpilot.starpilot.aol.intent import ButtonType
   from openpilot.starpilot.aol.runtime import (AXIS_MAX_AGE_NS, INTENT_MAX_AGE_NS, SAFETY_MAX_AGE_NS,
                                                native_inventory_matches_cp)
   try:
+    brake = bool(allow_brake and ti_brake_withdrawal(cp, cs, settings=settings, source_ns=source_ns, now_ns=now_ns,
+                                                     cancel_samples=cancel_samples))
     return bool(aol_qualified(cp, marked_only=True) and settings is not None and settings.enabled and
       previous is not None and previous.lateral_active and previous.native_acknowledged and
       intent is not None and intent.settingsQualified and intent.allowedLatch and intent.lateralArmed and
@@ -60,7 +90,7 @@ def physical_cancel_lateral_allowed(cp, cs, intent, native, *, settings, previou
       intent.validUntilMonoTime - intent.observedMonoTime <= SAFETY_MAX_AGE_NS and
       cs.canValid and not cs.canTimeout and cs.cruiseState.available and not cs.steerFaultTemporary and
       not cs.steerFaultPermanent and not cs.accFaulted and not cs.doorOpen and
-      any(event.type == ButtonType.cancel for event in cs.buttonEvents) and
+      (any(event.type == ButtonType.cancel for event in cs.buttonEvents) or brake) and
       native is not None and native.compatible and int(native.protocolVersion) == 1 and
       axis_session_id and native.axisSessionId == axis_session_id and native.requestedLateral and native.lateralAllowed and
       native_accepts_cp(cp, native.safetyModel, native.safetyParam) and native.pandaInventory and
