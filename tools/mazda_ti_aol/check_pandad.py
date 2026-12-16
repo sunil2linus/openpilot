@@ -79,6 +79,15 @@ def sections(path):
   return out
 
 
+def code_sizes(path):
+  sizes = {}
+  for line in run("aarch64-linux-gnu-nm", "-S", "--defined-only", path).splitlines():
+    parts = line.split()
+    if len(parts) == 4 and parts[2] in ("t", "T", "w", "W"):
+      sizes[parts[3]] = sizes.get(parts[3], 0) + int(parts[1], 16)
+  return sizes
+
+
 def defined_symbols(path):
   names = set()
   for line in run("aarch64-linux-gnu-nm", "--defined-only", path).splitlines():
@@ -170,7 +179,14 @@ def main():
     check("new build: same sections as the unchanged-source build", [v[0] for v in s.values()] == [v[0] for v in sb.values()])
     text = next(v[3] for v in s.values() if v[0] == ".text")
     text_b = next(v[3] for v in sb.values() if v[0] == ".text")
-    check("new build: .text size within 1 % of the unchanged-source build", abs(text - text_b) <= text_b / 100, f"{text} vs {text_b}")
+    # Our source changes reach pandad in two places only: the Mazda AOL profile function, and the static initializer
+    # that builds the Params key table (params_keys.h gets our 2 keys; how much code the compiler emits for that table
+    # varies from release to release). Every other function must keep its size exactly.
+    sb_sizes, s_sizes = code_sizes(base_bin), code_sizes(new_bin)
+    expected = {FUNCTION, "__cxx_global_var_init"}
+    grown = sorted(n for n in set(sb_sizes) | set(s_sizes) if sb_sizes.get(n) != s_sizes.get(n))
+    check("new build: only the AOL profile and the Params key table differ in code size from the unchanged-source build",
+          set(grown) <= expected, f"changed: {grown}; .text {text} vs {text_b}")
     check("new build: same defined symbols as the unchanged-source build", defined_symbols(new_bin) == defined_symbols(base_bin),
           "only in new: %s; only in base: %s" % (sorted(defined_symbols(new_bin) - defined_symbols(base_bin))[:5],
                                                  sorted(defined_symbols(base_bin) - defined_symbols(new_bin))[:5]))
