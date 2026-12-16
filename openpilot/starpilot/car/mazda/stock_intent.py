@@ -125,6 +125,8 @@ class MazdaStockCardIntent(AolCardIntent):
     else:
       self._perform(action)
 
+  controller_aol_action = cancel_action
+
   def update(self, CS, **kwargs):
     if self.ti and CS.standstill and CS.canValid and not CS.canTimeout:
       self.ti_stop_ns = kwargs.get('now_ns', 0)
