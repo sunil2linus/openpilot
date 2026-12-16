@@ -12,7 +12,7 @@
 #   1. "base": the plain upstream snapshot the branch is merged on (unchanged upstream source), to compare with the
 #      binaries upstream committed there (checks that the device toolchain reproduces them);
 #   2. "new":  the branch head (our Mazda changes).
-# BASE defaults to the StarPilot 7.1.0 snapshot commit of s7.1-mazda-aol; set BASE=<commit> to use another one.
+# BASE defaults to the StarPilot 7.1.2 snapshot commit of s7.1.2-mazda-aol; set BASE=<commit> to use another one.
 # Each time every tracked file the build changed is saved under /data/aolbuild/out/<phase>/, with logs and
 # sha256 lists, and everything is packed into /data/media/0/aolbuild.tar (to copy to the PC with scp).
 # Check the tar with tools/mazda_ti_aol/check_pandad.py before committing anything.
@@ -27,8 +27,9 @@ TAR=/data/media/0/aolbuild.tar
 TARGETS=(openpilot/selfdrive/pandad/pandad openpilot/common/libcommon.a openpilot/common/libparams_c.so
          panda/tests/libpanda/libpanda.so)
 PROFILE=openpilot/starpilot/car/mazda/aol_policy.h
-# StarPilot 7.1.0 (stable b9822a2fc1) snapshot commit on s7.1-mazda-aol: its tree is exactly upstream 7.1.0
-UPSTREAM_SNAPSHOT=1387da340fc0acbbe49b3dbc56f6132bef52fec6
+# StarPilot 7.1.2 (stable 017a80f142) snapshot commit on s7.1.2-mazda-aol: its tree is exactly upstream 7.1.2
+# (the 7.1.0 snapshot was 1387da340f)
+UPSTREAM_SNAPSHOT=167b419cfa5c4728c935d5e54264e24a4e71c370
 JOBS=${JOBS:-4}
 
 die() { echo "ERROR: $*" >&2; exit 1; }
