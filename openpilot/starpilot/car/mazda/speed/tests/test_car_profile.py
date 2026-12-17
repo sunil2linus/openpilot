@@ -8,6 +8,7 @@ import random
 from openpilot.starpilot.car.mazda.speed import car_profile as CP
 
 MPH = CP.MPH
+UP, DOWN = CP.HOLD_UP, CP.HOLD_DOWN
 
 
 
@@ -20,11 +21,11 @@ def profile(tmp_path, fp="MAZDA_CX5", ti=True, name="p.json"):
 def test_round_trip(tmp_path):
   p = profile(tmp_path)
   assert not p.loaded and p.discarded is None and p.latencies == [] and p.decel_use is None
-  assert p.hold_start(1) == (1, False)
+  assert p.hold_start(1, UP) == (1, False) and p.hold_start(0, DOWN) == (0, False)
   p.note_drive()
   p.set_latencies([12, 9, 11, 10])
-  p.add_hold(1)
-  p.add_hold(2, driver=True)
+  p.add_hold(1, direction=DOWN)
+  p.add_hold(2, driver=True, direction=UP)               # the driver's own hold: counted, never a worst
   for _ in range(12):
     p.add_decel_episode(0.22)
   assert p.dirty
@@ -33,8 +34,11 @@ def test_round_trip(tmp_path):
   q = profile(tmp_path)
   assert q.loaded and q.discarded is None
   assert q.latencies == [12, 9, 11, 10] and q.data["latency_samples"] == 4 and q.data["drives"] == 1
-  assert q.data["hold"] == {**q.data["hold"], "worst_after_release": 2, "holds": 2, "driver_holds": 1}
-  assert q.hold_start(1) == (2, False)                 # 2 holds: not measured yet, but never less margin than seen
+  assert q.data["hold"] == {**q.data["hold"], "worst_up": 0, "worst_down": 1, "worst_after_release": 1, "holds": 2,
+                            "driver_holds": 1}
+  assert q.hold_start(1, UP) == (1, False)             # 2 holds: not measured yet
+  assert q.hold_start(0, DOWN) == (1, False)           # never less margin than seen in that direction
+  assert q.data["hold_reset"] == CP.HOLD_RESET and not q.dirty and q.migrated is None
   assert q.decel_use == 0.22 and q.decel_episodes == 12 and q.decel() == 0.22
   with open(p.path) as f:
     d = json.load(f)
@@ -46,10 +50,10 @@ def test_round_trip(tmp_path):
 def test_other_car_or_ti_change_discards_the_profile(tmp_path):
   p = profile(tmp_path)
   p.set_latencies([10, 10, 10])
-  p.add_hold(2)
+  p.add_hold(2, direction=UP)
   p.save(in_thread=False)
   other = profile(tmp_path, fp="MAZDA_3")
-  assert not other.loaded and other.discarded.startswith("other car") and other.latencies == [] and other.hold_start(1) == (1, False)
+  assert not other.loaded and other.discarded.startswith("other car") and other.latencies == [] and other.hold_start(1, UP) == (1, False)
   assert other.dirty                                       # the fresh profile replaces the file
   other.save(in_thread=False)
   assert profile(tmp_path, fp="MAZDA_3").loaded
@@ -68,11 +72,11 @@ def test_other_car_or_ti_change_discards_the_profile(tmp_path):
 def test_reset_deletes_the_file(tmp_path):
   p = profile(tmp_path)
   p.set_latencies([10])
-  p.add_hold(3)
+  p.add_hold(3, direction=UP)
   p.save(in_thread=False)
   assert os.path.exists(p.path)
   p.delete()
-  assert not os.path.exists(p.path) and p.latencies == [] and p.hold_start(1) == (1, False) and not p.dirty
+  assert not os.path.exists(p.path) and p.latencies == [] and p.hold_start(1, UP) == (1, False) and not p.dirty
   assert not profile(tmp_path).loaded
 
 
@@ -113,6 +117,78 @@ def test_saves_in_the_background_when_due(tmp_path):
 
 
 # ---------------- drives: what the logic starts with ----------------
+
+def legacy_file(tmp_path, worst=5, name="p.json", **extra):
+  """A profile file as 7.0 / 7.1 wrote it: one worst for both directions, no "hold_reset" marker."""
+  data = {"version": CP.PROFILE_VERSION, "fingerprint": "MAZDA_CX5", "ti": True, "created": 1.0, "updated": 2.0,
+          "drives": 40, "latencies": [10, 11, 12], "latency_samples": 30,
+          "hold": {"worst_after_release": worst, "holds": 102, "driver_holds": 7, "last": None},
+          "decel": {"episodes": [0.22] * 12, "count": 12, "use": 0.22}, **extra}
+  with open(str(tmp_path / name), "w") as f:
+    json.dump(data, f)
+  return data
+
+
+def test_a_legacy_worst_of_5_is_reset_once_and_the_marker_is_kept(tmp_path):
+  legacy_file(tmp_path, worst=5)
+  p = profile(tmp_path)
+  assert p.loaded and p.migrated == CP.HOLD_RESET and p.dirty
+  assert p.hold_start(1, UP) == (1, True) and p.hold_start(0, DOWN) == (0, True)
+  h = p.data["hold"]
+  assert (h["worst_up"], h["worst_down"], h["worst_after_release"]) == (0, 0, 0)
+  assert (h["holds"], h["driver_holds"]) == (102, 7)                     # the counts are kept
+  assert p.latencies == [10, 11, 12] and p.data["drives"] == 40 and p.decel_use == 0.22
+  p.save(in_thread=False)
+  with open(p.path) as f:
+    d = json.load(f)
+  assert d["hold_reset"] == CP.HOLD_RESET and d["hold"]["worst_after_release"] == 0
+  # the second load keeps the marker and the values (and learns from there)
+  q = profile(tmp_path)
+  assert q.loaded and q.migrated is None and not q.dirty and q.data["hold_reset"] == CP.HOLD_RESET
+  assert q.hold_start(1, UP) == (1, True) and q.hold_start(0, DOWN) == (0, True)
+  q.add_hold(1, direction=DOWN)
+  q.save(in_thread=False)
+  r = profile(tmp_path)
+  assert r.migrated is None and r.hold_start(0, DOWN) == (1, True) and r.hold_start(1, UP) == (1, True)
+  with open(r.path) as f:
+    d = json.load(f)
+  assert d["hold_reset"] == CP.HOLD_RESET and d["hold"]["worst_down"] == 1 and d["hold"]["worst_after_release"] == 1
+
+
+def test_a_file_with_the_marker_and_only_the_old_worst_is_not_reset(tmp_path):
+  legacy_file(tmp_path, worst=1, hold_reset=CP.HOLD_RESET)
+  p = profile(tmp_path)
+  assert p.loaded and p.migrated is None and not p.dirty
+  assert p.hold_start(1, UP) == (1, True) and p.hold_start(0, DOWN) == (1, True)
+
+
+def test_driver_holds_never_raise_a_worst(tmp_path):
+  p = profile(tmp_path)
+  for direction in (UP, DOWN, None):
+    p.add_hold(5, driver=True, direction=direction)
+  h = p.data["hold"]
+  assert (h["worst_up"], h["worst_down"], h["worst_after_release"]) == (0, 0, 0)
+  assert h["holds"] == 3 and h["driver_holds"] == 3 and h["last"]["driver"] is True
+  assert p.hold_start(1, UP) == (1, False) and p.hold_start(0, DOWN) == (0, False)
+
+
+def test_the_hold_start_is_capped_per_direction(tmp_path):
+  assert (CP.HOLD_CAP_UP, CP.HOLD_CAP_DOWN) == (2, 1)
+  p = profile(tmp_path)
+  p.add_hold(5, direction=UP)
+  assert p.hold_start(1, UP) == (1 + 1, False) and p.hold_start(0, DOWN) == (0, False)   # up only, at its cap
+  p.add_hold(4, direction=DOWN)
+  assert p.hold_start(0, DOWN) == (CP.HOLD_CAP_DOWN, False)
+  h = p.data["hold"]
+  assert (h["worst_up"], h["worst_down"], h["worst_after_release"]) == (5, 4, 5)        # stored as measured
+  q = profile(tmp_path, name="q.json")
+  q.add_hold(1, direction=None)                                          # direction unknown: both (as before)
+  assert q.hold_start(1, UP) == (1, False) and q.hold_start(0, DOWN) == (1, False)
+  try:
+    q.hold_start(1, "up")
+    raise AssertionError("an unknown direction must raise")
+  except ValueError:
+    pass
 
 
 
@@ -247,3 +323,15 @@ class FakeParams:
 
   def get_bool(self, key):
     return bool(self.v.get(key))
+
+
+def test_the_caller_passes_each_holds_direction_to_the_profile(tmp_path):
+  from types import SimpleNamespace
+  from openpilot.starpilot.car.mazda.speed.caller import SpeedControl
+  p = profile(tmp_path)
+  act = SimpleNamespace(latencies=[10], holds_learned=[(1, False, DOWN), (2, False, UP), (5, True, DOWN)])
+  ctl = SimpleNamespace(profile=p, actuator=act, holds_seen=0, memory=None, cruise_was=False)
+  SpeedControl._learn(ctl, True)
+  h = p.data["hold"]
+  assert ctl.holds_seen == 3 and (h["worst_up"], h["worst_down"], h["holds"], h["driver_holds"]) == (2, 1, 3, 1)
+  assert p.hold_start(1, UP)[0] == 2 and p.hold_start(0, DOWN)[0] == 1

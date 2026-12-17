@@ -22,7 +22,8 @@ import time
 from collections import deque
 
 from openpilot.starpilot.car.mazda.speed import config as C
-from openpilot.starpilot.car.mazda.speed.actuator import Actuator, ActInputs, RESUME, SET_PLUS
+from openpilot.starpilot.car.mazda.speed.actuator import (Actuator, ActInputs, HOLD_OVERRUN_DOWN, HOLD_OVERRUN_UP, RESUME,
+                                                           SET_MINUS, SET_PLUS)
 from openpilot.starpilot.car.mazda.speed.planner import Planner, PlanInputs
 
 CRZ_BTNS = 0x09D
@@ -95,7 +96,8 @@ class SpeedControl:
     self.log = log
     self.profile = profile
     lat = profile.latencies if profile is not None else ()
-    up, down = (profile.hold_start(1)[0], profile.hold_start(0)[0]) if profile is not None else (1, 0)
+    up, down = ((profile.hold_start(HOLD_OVERRUN_UP, SET_PLUS)[0], profile.hold_start(HOLD_OVERRUN_DOWN, SET_MINUS)[0])
+                if profile is not None else (HOLD_OVERRUN_UP, HOLD_OVERRUN_DOWN))
     self.actuator = Actuator(self.metric, latencies=lat, overrun_up=up, overrun_down=down)
     self.planner = Planner(self.metric)
     self.contributors = list(contributors or [])
@@ -367,8 +369,8 @@ class SpeedControl:
       return
     p.set_latencies(self.actuator.latencies)
     while self.holds_seen < len(self.actuator.holds_learned):
-      after, driver = self.actuator.holds_learned[self.holds_seen]
-      p.add_hold(after, driver=driver)
+      after, driver, direction = self.actuator.holds_learned[self.holds_seen]
+      p.add_hold(after, driver=driver, direction=direction)
       self.holds_seen += 1
     p.save_if_due(force=self.cruise_was and not cruise)
     if self.memory is not None:

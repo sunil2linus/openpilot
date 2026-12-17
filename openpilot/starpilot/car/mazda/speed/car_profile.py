@@ -8,10 +8,13 @@ drives in a small JSON file (PROFILE_PATH) so that every drive starts tuned inst
 
   * Button answer time: the frames from our SET-/SET+ press to the set speed change (CurveSlowdownLogic.latencies,
     the newest LATENCY_KEEP). The timeout logic uses them from the first press of a drive.
-  * Hold overrun: the most 5 mph quanta that ever landed after a SET-/SET+ hold was released, and how many holds
-    (ours and the driver's own) measured it. From HOLD_MIN_MEASURED holds on, a drive starts "measured": the SET+
-    restore holds keep worst + 1 quanta of margin instead of the cautious default. The margin never goes below
-    what was seen: a worse landing raises it at once (CurveSlowdownLogic does that; this file remembers it).
+  * Hold overrun: the most 5 mph quanta that ever landed after one of OUR SET-/SET+ holds was released, kept per
+    direction ("worst_up" / "worst_down"; "worst_after_release", the larger of the two, is still written for older
+    readers), and how many holds (ours and the driver's own) were seen. The driver's own holds are counted but never
+    raise a worst. A drive starts with max(default, worst) for each direction, capped at HOLD_CAP_UP / HOLD_CAP_DOWN
+    quanta (the actuator caps a live raise the same way): a margin of (1 + overrun) x 5 mph blocks every hold with a
+    smaller gap, so one outlier must not switch holds off for good. (7.1.2: the old single worst, 5 from the pre-7.0
+    controller, blocked every hold under a 30 mph gap; a file without "hold_reset" is reset once, HOLD_RESET.)
   * Cruise decel: how fast the stock cruise slows when the set speed is a little below the true speed (the pace of
     a 1 mph staircase). Measured by DecelLearner over clean episodes, median over DECEL_MIN_EPISODES or more, clamped
     to DECEL_RANGE, and written as "use". Logged only since drive 50: map curves no longer plan with the staircase
@@ -41,6 +44,11 @@ DECEL_KEEP = 40                  # newest episodes kept (the median is over thes
 DECEL_RANGE = (0.15, 0.40)       # m/s^2: the learned decel is reported within this (map_curves.py clamps the same way)
 DECEL_DEFAULT = 0.25             # m/s^2: the staircase pace assumed until measured (drive 38: ~0.28); logs only
 SAVE_INTERVAL = 120.0            # s between background writes while something changed
+HOLD_UP = "SET_PLUS"             # hold directions, as actuator.SET_PLUS / actuator.SET_MINUS (no import: see above)
+HOLD_DOWN = "SET_MINUS"
+HOLD_CAP_UP = 2                  # quanta: the most hold overrun a drive starts with after a SET+ hold (as actuator's) ...
+HOLD_CAP_DOWN = 1                # ... and after a SET- hold
+HOLD_RESET = "7.1.2-fix"         # "hold_reset" marker: a file without it has its hold worsts reset once (load)
 
 # DecelLearner: an episode is the set speed sitting GAP_MIN..GAP_MAX below the true speed (dash offset taken out)
 # with the stock cruise alone in charge: cruise engaged, no pedal, no car closer than LEAD_CLEAR, not in a camera
@@ -122,6 +130,7 @@ class CarProfile:
     self.data = self.empty()
     self.loaded = False            # a saved profile of this car was read
     self.discarded = None          # why a saved profile was not used
+    self.migrated = None           # HOLD_RESET when load() reset the hold worsts of an older file
     self.dirty = False
     self.saving = False
     self.last_save = None
@@ -133,8 +142,9 @@ class CarProfile:
     now = round(time.time(), 1)   # wall time: the file is read by people, across reboots  # noqa: TID251
     return {"version": PROFILE_VERSION, "fingerprint": self.fingerprint, "ti": self.ti, "created": now, "updated": now,
             "drives": 0, "latencies": [], "latency_samples": 0,
-            "hold": {"worst_after_release": 0, "holds": 0, "driver_holds": 0, "last": None},
-            "decel": {"episodes": [], "count": 0, "use": None}}
+            "hold": {"worst_up": 0, "worst_down": 0, "worst_after_release": 0, "holds": 0, "driver_holds": 0,
+                     "last": None},
+            "decel": {"episodes": [], "count": 0, "use": None}, "hold_reset": HOLD_RESET}
 
   def load(self):
     try:
@@ -160,8 +170,11 @@ class CarProfile:
       fresh["latencies"] = [int(x) for x in data.get("latencies", []) if isinstance(x, (int, float)) and x > 0][-LATENCY_KEEP:]
       fresh["latency_samples"] = int(data.get("latency_samples", 0))
       h = data.get("hold") or {}
-      fresh["hold"] = {"worst_after_release": max(0, int(h.get("worst_after_release", 0))), "holds": max(0, int(h.get("holds", 0))),
+      worst = max(0, int(h.get("worst_after_release", 0)))      # (a file from before the split: both directions)
+      up, down = max(0, int(h.get("worst_up", worst))), max(0, int(h.get("worst_down", worst)))
+      fresh["hold"] = {"worst_up": up, "worst_down": down, "worst_after_release": max(up, down), "holds": max(0, int(h.get("holds", 0))),
                        "driver_holds": max(0, int(h.get("driver_holds", 0))), "last": h.get("last")}
+      fresh["hold_reset"] = data.get("hold_reset")
       d = data.get("decel") or {}
       episodes = [round(float(x), 3) for x in d.get("episodes", []) if isinstance(x, (int, float))][-DECEL_KEEP:]
       fresh["decel"] = {"episodes": episodes, "count": max(int(d.get("count", 0)), len(episodes)), "use": decel_from_episodes(episodes)}
@@ -169,6 +182,13 @@ class CarProfile:
       self.discarded = "unreadable values"
       self.dirty = True
       return
+    if fresh["hold_reset"] != HOLD_RESET:
+      # once (7.1.2): the worsts learned before (the pre-7.0 controller's 5, and the driver's own holds) blocked every
+      # hold under a 30 mph gap; the holds start from the defaults again and are learned per direction from here
+      fresh["hold"].update(worst_up=0, worst_down=0, worst_after_release=0)
+      fresh["hold_reset"] = HOLD_RESET
+      self.migrated = HOLD_RESET
+      self.dirty = True
     self.data = fresh
     self.loaded = True
 
@@ -245,11 +265,18 @@ class CarProfile:
   def latencies(self):
     return list(self.data["latencies"])
 
-  def hold_start(self, default_overrun):
-    """(hold_overrun, hold_measured) for the start of a drive: measured from HOLD_MIN_MEASURED holds on, and never
-    less margin than the worst landing seen."""
+  def hold_start(self, default_overrun, direction):
+    """(hold_overrun, hold_measured) for the start of a drive and a hold direction (HOLD_UP / HOLD_DOWN): never less
+    margin than the worst landing seen in that direction, never more than its cap (HOLD_CAP_UP / HOLD_CAP_DOWN);
+    measured from HOLD_MIN_MEASURED holds on."""
     h = self.data["hold"]
-    return max(default_overrun, h["worst_after_release"]), h["holds"] >= HOLD_MIN_MEASURED
+    if direction == HOLD_UP:
+      worst, cap = h["worst_up"], HOLD_CAP_UP
+    elif direction == HOLD_DOWN:
+      worst, cap = h["worst_down"], HOLD_CAP_DOWN
+    else:
+      raise ValueError(f"hold direction {direction!r}")
+    return min(cap, max(default_overrun, worst)), h["holds"] >= HOLD_MIN_MEASURED
 
   @property
   def decel_use(self):
@@ -288,13 +315,21 @@ class CarProfile:
       self.data["latencies"] = new
       self.dirty = True
 
-  def add_hold(self, quanta_after, driver=False):
+  def add_hold(self, quanta_after, driver=False, direction=None):
+    """One measured hold. Ours raise the worst of their direction (None: unknown, both); the driver's own holds are
+    only counted. The worst is kept as measured: hold_start applies the cap."""
     h = self.data["hold"]
-    h["worst_after_release"] = max(h["worst_after_release"], int(quanta_after))
+    q = int(quanta_after)
     h["holds"] += 1
     if driver:
       h["driver_holds"] += 1
-    h["last"] = {"after": int(quanta_after), "driver": bool(driver), "t": round(time.time(), 1)}  # noqa: TID251
+    else:
+      if direction in (HOLD_UP, None):
+        h["worst_up"] = max(h["worst_up"], q)
+      if direction in (HOLD_DOWN, None):
+        h["worst_down"] = max(h["worst_down"], q)
+    h["worst_after_release"] = max(h["worst_up"], h["worst_down"])
+    h["last"] = {"after": q, "driver": bool(driver), "direction": direction, "t": round(time.time(), 1)}  # noqa: TID251
     self.dirty = True
 
   def add_decel_episode(self, decel):

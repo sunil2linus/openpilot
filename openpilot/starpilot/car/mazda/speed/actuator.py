@@ -13,8 +13,10 @@ only presses toward it. Rules kept from the old fork's controller (curve_slowdow
     flight still lands. Never a press in the opposite direction while one is in flight.
   * Holds (5 mph steps): frames phase-locked to the wheel's own CRZ_BTNS frames (sent right after a new wheel frame,
     CTR = wheel + 1), released when the next quantum plus the measured overrun could pass the command. What lands
-    after a release is measured (car_profile.py keeps the worst). A hold that changes nothing in 1 s is a miss;
-    two misses switch holds off for HOLD_MISS_FORGET.
+    after a release is measured (car_profile.py keeps the worst per direction). The overrun a hold keeps as margin is
+    capped per direction (HOLD_CAP): a landing past the cap is logged ("hold_outlier") and the margin stays at the
+    cap (one outlier must not block every hold under a (1 + overrun) x 5 mph gap). A hold that changes nothing in 1 s
+    is a miss; two misses switch holds off for HOLD_MISS_FORGET.
   * His buttons win: any driver SET+/SET-/RES/CANCEL, brake, gas, cruise off or openpilot's own CANCEL/RESUME
     pause pressing (and cut a hold). A set speed change near his button edge, or that is not explained by our presses,
     is HIS: reported to the planner as a driver change. Nothing is pressed while he is on a button or DRIVER_QUIET
@@ -80,6 +82,9 @@ HOLD_MISS_LIMIT = 2
 HOLD_MISS_FORGET = 120.0      # s
 HOLD_OVERRUN_DOWN = 0         # quanta that may land after a phase-locked SET- release (drives 44/45: none)
 HOLD_OVERRUN_UP = 1           # ... after a SET+ release (kept at 1: a restore hold stops a quantum short)
+HOLD_CAP_UP = 2               # quanta: the most overrun a SET+ hold keeps as margin (as car_profile.HOLD_CAP_UP) ...
+HOLD_CAP_DOWN = 1             # ... and a SET- hold (as car_profile.HOLD_CAP_DOWN)
+HOLD_CAP = {SET_PLUS: HOLD_CAP_UP, SET_MINUS: HOLD_CAP_DOWN}
 
 JUMP_STEPS = 2                # the car this many steps faster than the set speed: a SET+ sets the current speed; so
                               # does a SET- while the car is above the set from HIS GAS (r3 rt 435: our SET- at 32 mph,
@@ -149,12 +154,13 @@ class Actuator:
     self.quantum = HOLD_QUANTUM_KPH if self.metric else HOLD_QUANTUM_MPH
     self.frame = 0
     self.latencies = [int(x) for x in latencies if int(x) > 0][-LATENCY_KEEP:]
-    self.overrun = {SET_PLUS: max(HOLD_OVERRUN_UP, int(overrun_up)), SET_MINUS: max(HOLD_OVERRUN_DOWN, int(overrun_down))}
+    self.overrun = {SET_PLUS: min(HOLD_CAP_UP, max(HOLD_OVERRUN_UP, int(overrun_up))),
+                    SET_MINUS: min(HOLD_CAP_DOWN, max(HOLD_OVERRUN_DOWN, int(overrun_down)))}
     self.inflight: list[Press] = []
     self.expired: list[Press] = []
     self.hold: Press | None = None        # the hold whose frames are still going out
     self.settling: Press | None = None    # a released hold, HOLD_SETTLE
-    self.holds_learned = []               # [(quanta after release, driver)] for the car profile
+    self.holds_learned = []               # [(quanta after release, driver, direction)] for the car profile
     self.hold_misses = 0
     self.hold_miss_frame = -10**9
     self.last_set = None                  # last set speed seen with cruise on
@@ -355,10 +361,13 @@ class Actuator:
     if s is not None and self.frame - max(s.release_frame, s.frame) > frames(HOLD_SETTLE):
       q_after = int(round(s.after_release / self.quantum)) if s.after_release >= self.quantum else 0
       if s.landed > 0 and s.frames_sent > 0:
-        self.holds_learned.append((q_after, False))
-        if q_after > self.overrun[s.direction]:
-          self.overrun[s.direction] = q_after
-          self._event(out, "hold_overrun", direction=s.direction, quanta=q_after)
+        self.holds_learned.append((q_after, False, s.direction))
+        cap = HOLD_CAP[s.direction]
+        if q_after > cap:
+          self._event(out, "hold_outlier", direction=s.direction, quanta=q_after, cap=cap)
+        if min(q_after, cap) > self.overrun[s.direction]:
+          self.overrun[s.direction] = min(q_after, cap)
+          self._event(out, "hold_overrun", direction=s.direction, quanta=self.overrun[s.direction])
       self.settling = None
       if s in self.inflight:
         self.inflight.remove(s)

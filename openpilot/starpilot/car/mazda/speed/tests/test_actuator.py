@@ -337,3 +337,73 @@ def test_late_jump_landing_is_still_booked_as_ours():
   assert not events(outs2, "driver")
   late_ours = [e for e in events(outs2, "ours") if e.get("late") and e.get("jump")]
   assert len(late_ours) == 1 and late_ours[0]["direction"] == A.SET_PLUS
+
+
+# ---------------- 7.1.2 fix: holds below a 30 mph gap ----------------
+def test_fix_b_the_caps_match_the_car_profile():
+  assert (A.HOLD_CAP_UP, A.HOLD_CAP_DOWN) == (CPF.HOLD_CAP_UP, CPF.HOLD_CAP_DOWN) == (2, 1)
+  assert (A.SET_PLUS, A.SET_MINUS) == (CPF.HOLD_UP, CPF.HOLD_DOWN)
+  act = A.Actuator(overrun_up=5, overrun_down=5)                 # never more margin than the caps
+  assert act.overrun == {A.SET_PLUS: A.HOLD_CAP_UP, A.SET_MINUS: A.HOLD_CAP_DOWN}
+
+
+def test_fix_b_a_26_mph_set_minus_gap_starts_a_hold_with_the_profile_overrun_0():
+  act, car = A.Actuator(overrun_down=0), Mrcc(45, latency=10)
+  lowest = [99]
+  outs = run(act, car, 2000, command=19, every=lambda f, d: lowest.__setitem__(0, min(lowest[0], car.set_units)))
+  starts = events(outs, "hold_start")
+  assert starts and starts[0]["direction"] == A.SET_MINUS and starts[0]["cur"] - starts[0]["cmd"] == 26
+  assert round(car.set_units) == 19 and round(lowest[0]) >= 19
+  # before the fix: an overrun of 5 (the legacy profile) kept a 30 mph margin, no hold for this gap
+  assert A.Actuator(overrun_down=0)._hold_bound_ok(45, 19, A.SET_MINUS)
+  old = A.Actuator()
+  old.overrun[A.SET_MINUS] = 5
+  assert not old._hold_bound_ok(45, 19, A.SET_MINUS)
+
+
+def test_fix_b_the_legacy_profile_starts_the_actuator_with_holds_below_30_mph(tmp_path):
+  import json
+  path = tmp_path / "p.json"
+  with open(path, "w") as f:
+    json.dump({"version": CPF.PROFILE_VERSION, "fingerprint": "MAZDA_CX5", "ti": True,
+               "hold": {"worst_after_release": 5, "holds": 102, "driver_holds": 0}}, f)
+  prof = CPF.CarProfile(path=str(path), fingerprint="MAZDA_CX5", ti=True)
+  up, down = prof.hold_start(A.HOLD_OVERRUN_UP, A.SET_PLUS)[0], prof.hold_start(A.HOLD_OVERRUN_DOWN, A.SET_MINUS)[0]
+  assert (up, down) == (1, 0)
+  act, car = A.Actuator(overrun_up=up, overrun_down=down), Mrcc(45, latency=10)
+  outs = run(act, car, 2000, command=19)
+  assert events(outs, "hold_start") and round(car.set_units) == 19
+
+
+def settled_hold(act, direction, quanta_after):
+  """A released hold of ours whose HOLD_SETTLE window just ended with `quanta_after` quanta landed after the release
+  (the sim's overrun lands one quantum per 0.6 s, too slow for 5 in the window: set the hold up directly)."""
+  act.frame = 1000
+  h = A.Press(direction, frame=500, remaining=10**6, landed=4, hold=True, release_frame=800, frames_sent=10,
+              after_release=quanta_after * act.quantum)
+  act.settling = h
+  act.inflight = [h]
+  out = A.ActOutput()
+  act._expire(A.ActInputs(cruise_enabled=True, set_speed=40 * MPH), out)
+  assert act.settling is None and not act.inflight
+  return out.events
+
+
+def test_fix_b_a_live_outlier_is_logged_and_the_overrun_stays_at_the_cap():
+  act = A.Actuator()
+  ev = settled_hold(act, A.SET_MINUS, 5)
+  assert act.holds_learned == [(5, False, A.SET_MINUS)]                       # measured as it landed (the profile keeps it)
+  out = [e for e in ev if e["kind"] == "hold_outlier"]
+  assert out and out[0]["direction"] == A.SET_MINUS and out[0]["quanta"] == 5 and out[0]["cap"] == A.HOLD_CAP_DOWN
+  assert act.overrun[A.SET_MINUS] == A.HOLD_CAP_DOWN                           # ... but the margin is the cap
+  assert [e["quanta"] for e in ev if e["kind"] == "hold_overrun"] == [A.HOLD_CAP_DOWN]
+  ev = settled_hold(act, A.SET_MINUS, 5)                                       # again: logged, nothing more to raise
+  assert [e["kind"] for e in ev if e["kind"].startswith("hold_")] == ["hold_outlier"]
+  assert act.overrun[A.SET_MINUS] == A.HOLD_CAP_DOWN
+  act2 = A.Actuator()
+  ev = settled_hold(act2, A.SET_PLUS, 5)
+  assert act2.overrun == {A.SET_PLUS: A.HOLD_CAP_UP, A.SET_MINUS: A.HOLD_OVERRUN_DOWN}   # per direction
+  assert [e["kind"] for e in ev if e["kind"].startswith("hold_")] == ["hold_outlier", "hold_overrun"]
+  act3 = A.Actuator()
+  ev = settled_hold(act3, A.SET_PLUS, 2)                                       # within the cap: no outlier
+  assert act3.overrun[A.SET_PLUS] == 2 and not [e for e in ev if e["kind"] == "hold_outlier"]
