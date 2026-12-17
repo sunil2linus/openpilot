@@ -106,10 +106,16 @@ def test_the_target_only_goes_down_in_an_episode():
 
 
 # ---------------- G2: the short model path ----------------
+CONFIRM_FRAMES = round(S.SHORT_CONFIRM * 100)   # rig frames are 10 ms
+
+
 def test_the_stop_threshold_is_the_old_definition():
-  assert abs(S.stop_threshold(30 * MPH) - 30 * MPH * 8.0) < 1e-6             # v x (PLANNER_TIME - 2)
-  assert abs(S.stop_threshold(50 * MPH) - 50 * MPH * 9.0) < 1e-6             # boosted, capped at 9 s
-  assert S.stop_threshold(40 * MPH) > 40 * MPH * 8.0
+  assert (S.MODEL_TIME, S.CAP_TIME, S.SHORT_CONFIRM) == (8.5, 9.3, 0.8)     # 7.1.2 replay (was 8.0 / 9.0 / 1.0)
+  assert S.SIGN_CONFIRM < S.SHORT_CONFIRM and S.GUARD_START < S.SHORT_CONFIRM
+  assert abs(S.stop_threshold(30 * MPH) - 30 * MPH * S.MODEL_TIME) < 1e-6     # v x the planner time
+  assert abs(S.stop_threshold(50 * MPH) - 50 * MPH * S.CAP_TIME) < 1e-6       # boosted, capped
+  assert S.stop_threshold(40 * MPH) > 40 * MPH * S.MODEL_TIME
+  assert S.stop_threshold(44 * MPH) / (44 * MPH) < 9.3 + 1e-6                 # clear of the ~10 s steady path
 
 
 def test_short_path_half_a_second_does_nothing_one_second_acts():
@@ -117,8 +123,8 @@ def test_short_path_half_a_second_does_nothing_one_second_acts():
   r.step(35, n=50, path=path(60), model_age=0.0)
   assert r.out.reason == "" and st.active is None
   r.step(35, n=60, path=path(300), model_age=0.0)                 # long again
-  r.step(35, n=99, path=path(60), model_age=0.0)
-  assert st.active is None                                         # 0.99 s
+  r.step(35, n=CONFIRM_FRAMES - 1, path=path(60), model_age=0.0)
+  assert st.active is None                                         # just under SHORT_CONFIRM
   r.step(35, n=2, path=path(60), model_age=0.0)
   assert r.out.reason == "stop" and abs(r.out.target - S.FLOOR_TRUE) < 1e-6
   assert st.notice == "stop_ahead" or st.active["warned"] == {"stop_ahead"}
@@ -127,7 +133,7 @@ def test_short_path_half_a_second_does_nothing_one_second_acts():
 def test_short_path_must_be_continuous_and_a_lead_in_the_path_is_g1s_job():
   r, st = rig()
   for _ in range(5):
-    r.step(35, n=80, path=path(60), model_age=0.0)
+    r.step(35, n=CONFIRM_FRAMES - 5, path=path(60), model_age=0.0)
     r.step(35, n=5, path=path(300), model_age=0.0)
   assert st.active is None
   r.step(35, n=150, path=path(60), model_age=0.0, lead=lead(50.0, v=14.0, vrel=-1.0))   # following a moving car
@@ -516,8 +522,8 @@ def test_fix_a_with_the_model_planning_a_stop_the_stop_is_allowed():
 
 def test_fix_a_not_explained_is_unchanged():
   r, st = curve_rig({"on": False})
-  notices = run_frames(r, st, 99, path=path(80), path_v=15.0, model_age=0.0)
-  assert st.active is None                                      # 0.99 s: not yet
+  notices = run_frames(r, st, CONFIRM_FRAMES - 1, path=path(80), path_v=15.0, model_age=0.0)
+  assert st.active is None                                      # just under SHORT_CONFIRM: not yet
   notices += run_frames(r, st, 2, path=path(80), path_v=15.0, model_age=0.0)
   assert st.active is not None and st.active["stop"] and "stop_ahead" in notices
   assert r.out.reason == "stop" and abs(r.out.target - S.FLOOR_TRUE) < 1e-6

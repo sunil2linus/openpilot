@@ -20,8 +20,8 @@ Triggers (each from 20 mph up; nothing starts in test mode either, it only logs 
     Target: reach the lead's speed (the cruise's floor for a stopped car) MARGIN behind it with the planning decel
     after the cruise's lag (cruise_model.envelope); a stopped car within FLOOR_DISTANCE: the floor at once (one hold).
   * G2 "stop ahead": the old fork's stop-light flag, computed here from modelV2 (the old starpilot planner's CEM
-    stop_sign_and_light): the model's planned path (position.x[-1]) is shorter than v x the planner time (8 s, x1.2
-    from 45 mph, capped at 9 s), on with ON_MARGIN, off with OFF_MARGIN; not above 75 mph, not in a turn at a
+    stop_sign_and_light): the model's planned path (position.x[-1]) is shorter than v x the planner time (8.5 s, x1.2
+    from 45 mph, capped at 9.3 s), on with ON_MARGIN, off with OFF_MARGIN; not above 75 mph, not in a turn at a
     crawl, not with a lead inside the path (that short path is the lead's: G1's job) unless the model plans a stop
     (its end speed velocity.x[-1] at most STOP_END_V: the lead at our speed stops too; r2 rt 416 / 901 had no warning
     before his brake). Above GUARD_SPEED it also needs the model's end speed at most END_SHARE of ours (the path alone
@@ -86,9 +86,9 @@ RELEASE_TIME = 0.5            # s
 LOST_RELEASE = 2.0            # s
 
 # G2 / G3
-MODEL_TIME = 8.0              # s (old: PLANNER_TIME - 2)
+MODEL_TIME = 8.5              # s (old: PLANNER_TIME - 2 = 8.0; 7.1.2 replay of 0000003f/00000040, 40 min, 20 stops: 0-1.2 s earlier, no new false)
 BOOST = ((0.0, 1.0), (35.0, 1.0), (45.0, 1.2))      # mph -> factor (old LIGHT_BOOSTS, interp 0/35/45)
-CAP_TIME = 9.0                # s (old LIGHT_MAX_TIME), fully from 45 mph
+CAP_TIME = 9.3                # s (old LIGHT_MAX_TIME 9.0), fully from 45 mph; stays clear of the ~10 s steady path
 ON_MARGIN = 2.5               # m
 OFF_MARGIN = 4.0              # m
 MAX_SPEED = 75 * MPH
@@ -100,7 +100,7 @@ END_SHARE = 0.75              # above GUARD_SPEED the flag needs the model's end
 END_SHARE_OFF = 0.80          # ... (and stays on up to this): the path alone is ~10 s long (median 10.0 s) and
                               # dips under 9 s on 3-6 % of the frames at a steady 50 mph (r2 / r3: 22 false guards)
 STOP_END_V = 4.5              # m/s: the model's end speed this low is a planned stop (a lead at our speed then stops too)
-SHORT_CONFIRM = 1.0           # s
+SHORT_CONFIRM = 0.8           # s (was 1.0; still above SIGN_CONFIRM and GUARD_START)
 SIGN_CONFIRM = 0.5            # s with the dashboard stop sign seen
 SIGN_RECENT = 2.0             # s
 STOP_MARGIN = 5.0             # m before the path's end
