@@ -28,6 +28,10 @@ Triggers (each from 20 mph up; nothing starts in test mode either, it only logs 
     is ~10 s long and dips under 9 s on 3-6 % of the frames at a steady 50 mph: 22 false 1-3 mph guards on r2 / r3).
     Confirmed after SHORT_CONFIRM without a break. Target: the floor at the path's end (STOP_MARGIN before it), the floor at once within
     FLOOR_DISTANCE.
+    Explained short path (7.1.2 fix): while a map / camera curve or the exit plan explains the short path (below), a
+    confirmed near flag starts (or turns an episode into) a stop only with the dashboard stop sign (G3) or the model
+    planning a stop (end speed at most STOP_END_V); else a curve's short path dropped the set to the floor
+    (events-20261216-160104 t 681.76). A stop already on is not ended by this: only LONG_RELEASE releases it.
     Far guess guard: above GUARD_SPEED with the path's end GUARD_FAR or more ahead, the flag (confirmed or not) only
     gives 1 mph guard taps (from GUARD_START, one per GUARD_EVERY, at most GUARD_MAX under the set where it began);
     the full target only once the stop is nearer than GUARD_FAR. A short flag (< GUARD_START) does nothing at all.
@@ -257,7 +261,8 @@ class StopSlowdown:
   @staticmethod
   def _explained(ctx, v):
     """A map / camera curve or the exit plan wants less than v + CURVE_NEAR (or the exit plan is busy): the short path
-    is theirs; the far guard does not tap (no taking turns with them)."""
+    is theirs; the far guard does not tap (no taking turns with them), and a near stop needs the dashboard stop sign
+    or the model planning a stop."""
     if ctx.get("exit_busy"):
       return True
     for name in ("map_curve", "camera_curve", "exit"):
@@ -358,10 +363,13 @@ class StopSlowdown:
     quiet = now - self.res_t < RES_QUIET
 
     explained = self._explained(ctx, v)
+    far = length is not None and v > GUARD_SPEED and length - STOP_MARGIN >= GUARD_FAR and not sign
+    # a near stop while a curve / the exit plan explains the short path: only with the dashboard stop sign or the
+    # model planning a stop (events-20261216-160104 t 681.76: a map curve at 18 m/s, a short path, no stop: the floor)
+    stop_allowed = stop_confirmed and not far and (not explained or sign or self._model_stop(ctx))
     if ep is None and not self.declined and not quiet and ctx.get("cruise_enabled", False) and v >= START_SPEED:
-      far = length is not None and v > GUARD_SPEED and length - STOP_MARGIN >= GUARD_FAR and not sign
       guard_due = stop_on and far and self.short_t >= GUARD_START - 1e-6 and not explained
-      if lead_ok or (stop_confirmed and not far) or guard_due:
+      if lead_ok or stop_allowed or guard_due:
         ep = self._start(now, set_speed)
 
     if ep is not None:
@@ -375,8 +383,7 @@ class StopSlowdown:
         ep["stop"], ep["guard_set"] = False, None
       if lead_ok:
         ep["lead"] = True
-      far = length is not None and v > GUARD_SPEED and length - STOP_MARGIN >= GUARD_FAR and not sign
-      if stop_confirmed and not far:
+      if stop_allowed:                         # (an episode already on a stop is not ended by `explained`: LONG_RELEASE)
         ep["stop"], ep["guard_set"] = True, None
       elif (stop_on and far and not ep["stop"] and self.short_t >= GUARD_START - 1e-6 and ep["guard_set"] is None and
             not explained):

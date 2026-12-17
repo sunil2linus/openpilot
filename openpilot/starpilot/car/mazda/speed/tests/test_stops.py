@@ -456,3 +456,84 @@ def test_round2_a_guard_soon_after_another_goes_on_from_it_never_deeper_than_3_m
     r.set = r.out.command            # (the set follows the command)
     r.step(55, n=150, path=path(400), path_v=55 * MPH, model_age=0.0)
   assert min(lows) >= 55 - 3 - 1e-6, lows
+
+
+# ---------------- 7.1.2 fix: a curve's short path is no stop ----------------
+# events-20261216-160104 t 678-697 s: a map curve active (target 18.06 m/s), v 19.18 m/s (under GUARD_SPEED), the model's
+# path short (a curve), its end speed a curve speed: "Stop ahead" at 681.76 and the command to the 6.55 m/s floor.
+CURVE_V = 19.18               # m/s
+CURVE_TARGET = 18.06          # m/s: the map curve's target (< v + CURVE_NEAR: explained)
+
+
+def curve_rig(curve):
+  """The stop slowdown after a map curve contributor; curve["on"] switches the curve's wish."""
+  from openpilot.starpilot.car.mazda.speed.planner import Contribution
+  st = S.StopSlowdown(CFG, presses=True)
+  map_curve = lambda ctx: Contribution("map_curve", CURVE_TARGET if curve["on"] else None, presses=True,  # noqa: E731
+                                       episode="c1")
+  r = Rig([map_curve, st])
+  r.step(45, 45, events=[engaged(45)])
+  return r, st
+
+
+def run_frames(r, st, n, **kw):
+  """n single frames; the notices the stop slowdown raised on any of them."""
+  notices = []
+  for _ in range(n):
+    r.step(CURVE_V / MPH, **kw)
+    if st.notice is not None:
+      notices.append(st.notice)
+  return notices
+
+
+def test_fix_a_a_curve_short_path_with_a_curve_end_speed_is_no_stop():
+  r, st = curve_rig({"on": True})
+  assert S.stop_threshold(CURVE_V) - S.ON_MARGIN > 80.0 and CURVE_V <= S.GUARD_SPEED
+  notices = run_frames(r, st, 300, path=path(80), path_v=15.0, model_age=0.0)
+  assert st.short and st.short_t >= S.SHORT_CONFIRM             # the flag is confirmed ...
+  assert st.active is None and "stop_ahead" not in notices      # ... but the curve explains it: no stop, no warning
+  assert r.out.reason != "stop" and (r.out.target is None or r.out.target > S.FLOOR_TRUE + 1.0)
+
+
+def test_fix_a_with_the_dashboard_stop_sign_the_stop_is_allowed():
+  r, st = curve_rig({"on": True})
+  stamp = {"n": 0}
+
+  def sign(t):
+    stamp["n"] += 1
+    return (True, stamp["n"])
+  notices = run_frames(r, st, 300, path=path(80), path_v=15.0, model_age=0.0, stop_sign_raw=sign)
+  assert st.active is not None and st.active["stop"] and "stop_ahead" in notices
+  assert abs(r.out.target - S.FLOOR_TRUE) < 1e-6
+
+
+def test_fix_a_with_the_model_planning_a_stop_the_stop_is_allowed():
+  r, st = curve_rig({"on": True})
+  notices = run_frames(r, st, 300, path=path(80), path_v=3.0, model_age=0.0)
+  assert st.active is not None and st.active["stop"] and "stop_ahead" in notices
+  assert abs(r.out.target - S.FLOOR_TRUE) < 1e-6
+
+
+def test_fix_a_not_explained_is_unchanged():
+  r, st = curve_rig({"on": False})
+  notices = run_frames(r, st, 99, path=path(80), path_v=15.0, model_age=0.0)
+  assert st.active is None                                      # 0.99 s: not yet
+  notices += run_frames(r, st, 2, path=path(80), path_v=15.0, model_age=0.0)
+  assert st.active is not None and st.active["stop"] and "stop_ahead" in notices
+  assert r.out.reason == "stop" and abs(r.out.target - S.FLOOR_TRUE) < 1e-6
+
+
+def test_fix_a_a_stop_already_on_stays_until_the_long_path_release_when_a_curve_comes_on():
+  curve = {"on": False}
+  r, st = curve_rig(curve)
+  run_frames(r, st, 150, path=path(80), path_v=15.0, model_age=0.0)
+  assert st.active is not None and st.active["stop"]
+  curve["on"] = True                                            # now explained, the model's end speed a curve speed
+  run_frames(r, st, 200, path=path(80), path_v=15.0, model_age=0.0)
+  assert st.active is not None and st.active["stop"] and r.out.reason == "stop"
+  run_frames(r, st, 200, path=path(80), path_v=6.0, model_age=0.0)   # path_v bouncing: still on
+  assert st.active is not None and st.active["stop"]
+  run_frames(r, st, 90, path=path(300), path_v=15.0, model_age=0.0)  # long again, < LONG_RELEASE: still on
+  assert st.active is not None and st.active["stop"]
+  run_frames(r, st, 15, path=path(300), path_v=15.0, model_age=0.0)  # LONG_RELEASE: released
+  assert st.active is None
