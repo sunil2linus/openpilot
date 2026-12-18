@@ -495,7 +495,7 @@ def run_frames(r, st, n, **kw):
 def test_fix_a_a_curve_short_path_with_a_curve_end_speed_is_no_stop():
   r, st = curve_rig({"on": True})
   assert S.stop_threshold(CURVE_V) - S.ON_MARGIN > 80.0 and CURVE_V <= S.GUARD_SPEED
-  notices = run_frames(r, st, 300, path=path(80), path_v=15.0, model_age=0.0)
+  notices = run_frames(r, st, 300, path=path(80), path_v=12.0, model_age=0.0)
   assert st.short and st.short_t >= S.SHORT_CONFIRM             # the flag is confirmed ...
   assert st.active is None and "stop_ahead" not in notices      # ... but the curve explains it: no stop, no warning
   assert r.out.reason != "stop" and (r.out.target is None or r.out.target > S.FLOOR_TRUE + 1.0)
@@ -508,7 +508,7 @@ def test_fix_a_with_the_dashboard_stop_sign_the_stop_is_allowed():
   def sign(t):
     stamp["n"] += 1
     return (True, stamp["n"])
-  notices = run_frames(r, st, 300, path=path(80), path_v=15.0, model_age=0.0, stop_sign_raw=sign)
+  notices = run_frames(r, st, 300, path=path(80), path_v=12.0, model_age=0.0, stop_sign_raw=sign)
   assert st.active is not None and st.active["stop"] and "stop_ahead" in notices
   assert abs(r.out.target - S.FLOOR_TRUE) < 1e-6
 
@@ -522,9 +522,9 @@ def test_fix_a_with_the_model_planning_a_stop_the_stop_is_allowed():
 
 def test_fix_a_not_explained_is_unchanged():
   r, st = curve_rig({"on": False})
-  notices = run_frames(r, st, CONFIRM_FRAMES - 1, path=path(80), path_v=15.0, model_age=0.0)
+  notices = run_frames(r, st, CONFIRM_FRAMES - 1, path=path(80), path_v=12.0, model_age=0.0)
   assert st.active is None                                      # just under SHORT_CONFIRM: not yet
-  notices += run_frames(r, st, 2, path=path(80), path_v=15.0, model_age=0.0)
+  notices += run_frames(r, st, 2, path=path(80), path_v=12.0, model_age=0.0)
   assert st.active is not None and st.active["stop"] and "stop_ahead" in notices
   assert r.out.reason == "stop" and abs(r.out.target - S.FLOOR_TRUE) < 1e-6
 
@@ -532,14 +532,37 @@ def test_fix_a_not_explained_is_unchanged():
 def test_fix_a_a_stop_already_on_stays_until_the_long_path_release_when_a_curve_comes_on():
   curve = {"on": False}
   r, st = curve_rig(curve)
-  run_frames(r, st, 150, path=path(80), path_v=15.0, model_age=0.0)
+  run_frames(r, st, 150, path=path(80), path_v=12.0, model_age=0.0)
   assert st.active is not None and st.active["stop"]
   curve["on"] = True                                            # now explained, the model's end speed a curve speed
-  run_frames(r, st, 200, path=path(80), path_v=15.0, model_age=0.0)
+  run_frames(r, st, 200, path=path(80), path_v=12.0, model_age=0.0)
   assert st.active is not None and st.active["stop"] and r.out.reason == "stop"
   run_frames(r, st, 200, path=path(80), path_v=6.0, model_age=0.0)   # path_v bouncing: still on
   assert st.active is not None and st.active["stop"]
-  run_frames(r, st, 90, path=path(300), path_v=15.0, model_age=0.0)  # long again, < LONG_RELEASE: still on
+  run_frames(r, st, 90, path=path(300), path_v=12.0, model_age=0.0)  # long again, < LONG_RELEASE: still on
   assert st.active is not None and st.active["stop"]
-  run_frames(r, st, 15, path=path(300), path_v=15.0, model_age=0.0)  # LONG_RELEASE: released
+  run_frames(r, st, 15, path=path(300), path_v=12.0, model_age=0.0)  # LONG_RELEASE: released
   assert st.active is None
+
+
+def test_below_45_bend_with_high_end_speed_is_no_stop():
+  # 00000041 t 322 / 391: 41-45 mph bend foreshortens position.x[-1] while pv/v is 0.84-0.89 -> must not fire
+  r, st = rig(set_mph=45)
+  r.step(41, 45, n=300, path=path(145), path_v=35 * MPH, model_age=0.0)   # pv/v = 0.85 > END_SHARE
+  assert not st.short and st.active is None
+  # when the model actually slows (pv/v = 0.68 <= END_SHARE), it still confirms normally
+  r.step(41, 45, n=120, path=path(145), path_v=28 * MPH, model_age=0.0)
+  assert st.active is not None and st.active["stop"]
+
+
+def test_single_frame_floor_dip_does_not_latch_floor():
+  # 00000041 t 395.04: one 50 ms frame at L=133 m (dist <= 130 m) must not permanently lock FLOOR_TRUE
+  r, st = rig(set_mph=45)
+  r.step(41, 45, n=100, path=path(150), path_v=28 * MPH, model_age=0.0)   # confirmed stop, dist=145 > FLOOR_DISTANCE
+  assert st.active is not None and st.active["stop"] and r.out.target > S.FLOOR_TRUE + 2.0
+  r.step(41, 45, n=5, path=path(133), path_v=28 * MPH, model_age=0.0)     # 0.05 s dip <= FLOOR_DISTANCE
+  assert r.out.target > S.FLOOR_TRUE + 2.0                                # did not latch FLOOR_TRUE
+  r.step(41, 45, n=10, path=path(150), path_v=28 * MPH, model_age=0.0)    # bounces back -> floor_t resets
+  assert r.out.target > S.FLOOR_TRUE + 2.0
+  r.step(41, 45, n=35, path=path(130), path_v=28 * MPH, model_age=0.0)    # sustained >= FLOOR_CONFIRM -> floor
+  assert abs(r.out.target - S.FLOOR_TRUE) < 1e-6

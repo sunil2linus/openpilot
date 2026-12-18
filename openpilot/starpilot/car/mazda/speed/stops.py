@@ -81,6 +81,7 @@ LEAD_JUMP = 20.0              # m: another car
 LEAD_STALE = 0.5              # s
 MARGIN = 15.0                 # m behind the lead the speed is reached
 FLOOR_DISTANCE = 130.0        # m: a confirmed stop this close: straight to the floor
+FLOOR_CONFIRM = 0.2           # s of dist <= FLOOR_DISTANCE before snapping to the floor (no 1-frame dip latch)
 RELEASE_MOVING = 1.5          # m/s (walking pace)
 RELEASE_TIME = 0.5            # s
 LOST_RELEASE = 2.0            # s
@@ -96,9 +97,10 @@ LEAD_BLOCK = 15.0             # m
 TURN_ANGLE = 45.0             # deg ...
 TURN_SPEED = 15 * MPH         # ... below this: a turn, not a stop
 MODEL_STALE = 0.3             # s
-END_SHARE = 0.75              # above GUARD_SPEED the flag needs the model's end speed at most this share of ours ...
-END_SHARE_OFF = 0.80          # ... (and stays on up to this): the path alone is ~10 s long (median 10.0 s) and
-                              # dips under 9 s on 3-6 % of the frames at a steady 50 mph (r2 / r3: 22 false guards)
+END_SHARE = 0.75              # the flag needs the model's end speed at most this share of ours ...
+END_SHARE_OFF = 0.80          # ... (and stays on up to this): above GUARD_SPEED path_v is required (22 false guards
+                              # on r2 / r3); below GUARD_SPEED it is checked whenever path_v is present (00000041
+                              # t 322/391: bends at 41-45 mph foreshorten position.x[-1] with pv/v 0.84-0.89)
 STOP_END_V = 4.5              # m/s: the model's end speed this low is a planned stop (a lead at our speed then stops too)
 SHORT_CONFIRM = 0.8           # s (was 1.0; still above SIGN_CONFIRM and GUARD_START)
 SIGN_CONFIRM = 0.5            # s with the dashboard stop sign seen
@@ -164,6 +166,7 @@ class StopSlowdown:
     self.short = False             # the model path is short (with the hysteresis)
     self.short_t = 0.0
     self.long_t = 0.0
+    self.floor_t = 0.0             # s dist <= FLOOR_DISTANCE while short (FLOOR_CONFIRM before snapping to floor)
     self.path_len = None
     self.guard_last = None         # (guard_set, guard_t, t) of the last guard that ended (GUARD_REARM)
     self.sign_t = -1e9             # last frame the dashboard showed a stop sign
@@ -250,11 +253,15 @@ class StopSlowdown:
     if lead is not None and float(lead["d"]) < length + LEAD_BLOCK and not self._model_stop(ctx):
       self.short = False           # the short path is the lead's (G1's job), unless the model plans a stop: then the
       return length                # lead at our speed stops too (r2 rt 416 / 901: no warning before his brake)
+    ve = ctx.get("path_v")
+    share = END_SHARE_OFF if self.short else END_SHARE
     if v > GUARD_SPEED:
-      ve = ctx.get("path_v")
-      if ve is None or ve > (END_SHARE_OFF if self.short else END_SHARE) * v:
+      if ve is None or ve > share * v:
         self.short = False         # a short path with the model's end speed near ours is no stop (false dips)
         return length
+    elif ve is not None and ve > share * v:
+      self.short = False           # below GUARD_SPEED: bends foreshorten position.x[-1] with pv/v ~0.85 (00000041)
+      return length
     self.short = length < (thr + OFF_MARGIN if self.short else max(thr - ON_MARGIN, 0.0))
     return length
 
@@ -325,8 +332,11 @@ class StopSlowdown:
     if self.short:
       self.short_t += dt
       self.long_t = 0.0
+      dist_now = max(length - STOP_MARGIN, 0.0) if length is not None else 1e9
+      self.floor_t = self.floor_t + dt if dist_now <= FLOOR_DISTANCE else 0.0
     else:
       self.short_t = 0.0
+      self.floor_t = 0.0
       self.long_t = self.long_t + dt if length is not None else 0.0
     self.gas_t = self.gas_t + dt if ctx.get("gas") else 0.0
     res, plus, engaged = self._his(ctx)
@@ -420,7 +430,8 @@ class StopSlowdown:
         self.notice = "stopped_car"
     if ep["stop"] and length is not None:
       dist = max(length - STOP_MARGIN, 0.0)
-      ts = FLOOR_TRUE if dist <= FLOOR_DISTANCE else M.envelope(FLOOR_TRUE, dist, v)
+      near_floor = dist <= FLOOR_DISTANCE and (self.floor_t >= FLOOR_CONFIRM - 1e-6 or self._model_stop(ctx))
+      ts = FLOOR_TRUE if near_floor else M.envelope(FLOOR_TRUE, dist, v)
       target = ts if target is None else min(target, ts)
       if "stop_ahead" not in ep["warned"] and self.notice is None:
         ep["warned"].add("stop_ahead")
