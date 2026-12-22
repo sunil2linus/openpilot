@@ -155,9 +155,8 @@ class MazdaStockCardIntent(AolCardIntent):
             self._perform(action)
       else:
         events.append(structs.CarState.ButtonEvent(**event.to_dict()))
-    crz = CS.cruiseState
-    available = bool(crz.available)
-    healthy = bool(CS.canValid and not CS.canTimeout)
+    available = bool(CS.cruiseState.available)
+    healthy = CS.canValid and not CS.canTimeout
     if healthy:
       if self.main_pulse:
         events.append(structs.CarState.ButtonEvent(type=ButtonType.mainCruise, pressed=False))
@@ -178,7 +177,7 @@ class MazdaStockCardIntent(AolCardIntent):
       self.main_neutral = False
     startup_main = False
     if self.startup_main_pending and healthy:
-      eligible = bool(available and not crz.enabled and self.settings.enabled and
+      eligible = bool(available and not CS.cruiseState.enabled and self.settings.enabled and
         self.main_action != AOL_TOGGLE and self.lkas_action != AOL_TOGGLE and
         not CS.steerFaultPermanent and not CS.accFaulted and
         not (self.cancel_held and any(self.settings.cancel_actions)))
@@ -194,12 +193,7 @@ class MazdaStockCardIntent(AolCardIntent):
         startup_main = True
       elif self.startup_native_ready and source_ns > 0:
         self.startup_main_source_ns = source_ns
-    if modified:
-      state = structs.CarState(**CS.to_dict())
-      state.buttonEvents = events
-      super().update(state.as_reader(), **kwargs)
-    else:
-      super().update(CS, **kwargs)
+    super().update(self._with_button_events(CS, events) if modified else CS, **kwargs)
     if startup_main and not self._fault_inhibit:
       self.allowed_latch = True
       self._last_latch_edge_ns = kwargs.get('now_ns', 0)
