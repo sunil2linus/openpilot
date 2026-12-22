@@ -601,6 +601,6 @@ The script builds every AArch64 file our changes reach: `pandad` + `pandad.o` (t
 `openpilot/common/libcommon.a` and `libparams_c.so` (our Params keys `TorqueInterceptorEnabled` and
 `MazdaSpeedControlConfig` are compiled in) and `panda/tests/libpanda/libpanda.so` (the Mazda safety code). It builds
 them twice: from the plain upstream snapshot the branch is merged on (on 7.1.4: 969f79151e, StarPilot 7.1.4 stable
-017a80f142; on 7.1.0 it was 1387da340f; override with `BASE=<commit>`), which should reproduce upstream's committed
+b30674c9d9; on 7.1.2 it was 167b419cfa, on 7.1.0 it was 1387da340f; override with `BASE=<commit>`), which should reproduce upstream's committed
 files, and from the branch head. Until all five files are rebuilt and committed the branch is not installable.
 StarPilot 7.1.4 needs AGNOS 20.8.3 (`launch_env.sh`), the same as 7.1.0 and 7.1.2.
