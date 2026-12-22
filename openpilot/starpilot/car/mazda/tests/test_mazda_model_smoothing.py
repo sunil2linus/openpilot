@@ -251,7 +251,7 @@ def test_controlsd_has_the_tau_in_the_torque_and_lane_centering_delays():
   assert "mazda_tau = getattr(self, 'mazda_smoothing', 0.0)" in text
   assert "lane_delay += kona_tau + mazda_tau" in text
   torque = ("lat_delay = self.sm['lateralDelay'].lateralDelay + LAT_SMOOTH_SECONDS + "
-            "subaru_smooth_seconds(CS.vEgo, control_maximum(self)) + kona_tau + "
+            "subaru_smooth_seconds(v_ego, control_maximum(self)) + kona_tau + "
             "getattr(self, 'bolt_smoothing', 0.0) + getattr(self, 'mazda_smoothing', 0.0)")
   assert torque in text
   init = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == '__init__' and
@@ -315,7 +315,7 @@ def test_non_mazda_actions_and_delays_are_bit_identical_to_before(delay, speed):
     # controlsd: the torque controller's and Lane Centering's delays
     cenv = {'self': SimpleNamespace(kona_smoothing=0., mazda_smoothing=M.read_frozen(cp, NoParams()),
                                     sm={'lateralDelay': SimpleNamespace(lateralDelay=delay)}),
-            'CS': SimpleNamespace(vEgo=speed), 'LAT_SMOOTH_SECONDS': 0., 'subaru_smooth_seconds': lambda *args: 0.,
+            'CS': SimpleNamespace(vEgo=speed), 'v_ego': speed, 'LAT_SMOOTH_SECONDS': 0., 'subaru_smooth_seconds': lambda *args: 0.,
             'control_maximum': lambda *args: 0., 'current_delay': lambda *args: delay, 'lane_now_ns': 1}
     run_production(ctree, cfilename, {'kona_tau', 'mazda_tau', 'lat_delay'}, cenv, [lane, guard])
     assert bits(cenv['lat_delay']) == bits(delay + 0. + 0. + 0.) and bits(cenv['lane_delay']) == bits(delay + 0.)
@@ -334,7 +334,7 @@ def test_mazda_gets_the_filter_and_the_matching_delays_everywhere(ti):
               any(isinstance(t, ast.Name) and t.id == 'lane_delay' for t in n.targets) and isinstance(n.value, ast.Call))
   guard = next(n for n in ast.walk(ctree) if isinstance(n, ast.If) and ast.unparse(n.test) == 'lane_delay is not None')
   cenv = {'self': SimpleNamespace(kona_smoothing=0., mazda_smoothing=.1, sm={'lateralDelay': SimpleNamespace(lateralDelay=.3)}),
-          'CS': SimpleNamespace(vEgo=18.), 'LAT_SMOOTH_SECONDS': 0., 'subaru_smooth_seconds': lambda *args: 0.,
+          'CS': SimpleNamespace(vEgo=18.), 'v_ego': 18., 'LAT_SMOOTH_SECONDS': 0., 'subaru_smooth_seconds': lambda *args: 0.,
           'control_maximum': lambda *args: 0., 'current_delay': lambda *args: .3, 'lane_now_ns': 1}
   run_production(ctree, cfilename, {'kona_tau', 'mazda_tau', 'lat_delay'}, cenv, [lane, guard])
   assert cenv['lat_delay'] == pytest.approx(.4) and cenv['lane_delay'] == pytest.approx(.4)

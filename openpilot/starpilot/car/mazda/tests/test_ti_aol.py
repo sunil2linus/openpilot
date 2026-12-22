@@ -158,6 +158,7 @@ WIRING = {
   'openpilot/selfdrive/selfdrived/selfdrived.py': 'aol_qualified as qualified_mazda',
   'openpilot/starpilot/aol/temporary_steering.py': 'aol_qualified as mazda_qualified',
   'openpilot/starpilot/aol/transport_pause.py': 'aol_qualified as mazda_qualified',
+  'openpilot/starpilot/aol/transport_pause_angle.py': 'aol_qualified as mazda_qualified',
   'openpilot/starpilot/car/mazda/stock_intent.py': 'import aol_qualified',
   'openpilot/starpilot/car/mazda/aol.py': 'aol_qualified',
 }
@@ -166,6 +167,8 @@ STOCK_ONLY = {
   'openpilot/starpilot/controllers/wheel_actions.py': 1,
   'opendbc_repo/opendbc/car/mazda/carstate.py': 1,
 }
+# Only a list of module names that card imports early (Tesla Pre-AP), no qualification.
+MODULE_LISTS = {'openpilot/starpilot/car/tesla/preap_card_io.py'}
 
 
 def test_every_mazda_qualification_use_is_wired():
@@ -177,7 +180,7 @@ def test_every_mazda_qualification_use_is_wired():
     text = path.read_text(errors='ignore')
     if pattern.search(text):
       users.add(str(path.relative_to(ROOT)))
-  assert users == set(WIRING) | set(STOCK_ONLY), users
+  assert users == set(WIRING) | set(STOCK_ONLY) | MODULE_LISTS, users
   for path, needle in WIRING.items():
     text = (ROOT / path).read_text()
     assert needle in text, path
